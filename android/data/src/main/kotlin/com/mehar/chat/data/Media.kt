@@ -45,6 +45,9 @@ class MediaFiles(private val c: Context, private val api: Api, private val http:
     val progress: StateFlow<Map<String, Float>> = _progress
     private val _failed = MutableStateFlow<Set<String>>(emptySet())
     val failed: StateFlow<Set<String>> = _failed
+    private val _arrived = MutableStateFlow(0)
+    /** Goes up with every finished transfer. Progress alone is not enough: a fast one starts and ends between two frames. */
+    val arrived: StateFlow<Int> = _arrived
     private val fetching = HashMap<String, kotlinx.coroutines.sync.Mutex>()
 
     init { temp.deleteRecursively(); open.deleteRecursively(); temp.mkdirs(); open.mkdirs() } // left over from a crash or an old view
@@ -162,7 +165,7 @@ class MediaFiles(private val c: Context, private val api: Api, private val http:
             // Same bytes under the new name, so what I sent opens without downloading it.
             src.copyTo(file(f.copy(id = id)), overwrite = true); src.delete(); note.delete()
             id
-        } finally { _progress.update { it - f.id } }
+        } finally { _progress.update { it - f.id }; _arrived.update { it + 1 } }
     }
 
     /** Downloads, checks the hash, and keeps the encrypted file. Continues an interrupted download. */
@@ -188,7 +191,7 @@ class MediaFiles(private val c: Context, private val api: Api, private val http:
                 if (!part.renameTo(file(f))) throw IOException()
             }
         } catch (e: Exception) { if (e !is CancellationException) _failed.update { it + f.id }; throw e }
-        finally { _progress.update { it - f.id }; one.unlock() }
+        finally { _progress.update { it - f.id }; _arrived.update { it + 1 }; one.unlock() }
     }
     private fun show(id: String, at: Long, of: Long) = _progress.update { it + (id to (at.toFloat() / maxOf(1, of)).coerceIn(0f, 1f)) }
 

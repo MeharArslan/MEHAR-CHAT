@@ -87,7 +87,20 @@ def field():
         time.sleep(.5)
     shot('missing'); raise SystemExit('chat is not open: ' + str(words()))
 def send(t): typein(field, t); tap(still(lambda: wait('Send', exact=True)))
-if PART == 'features': exec(open(os.path.dirname(os.path.abspath(__file__)) + '/e2e_features.py').read()); no_crash('end'); print('ALL PASSED'); sys.exit()
+if PART == 'features':
+    # Every part runs even when an earlier one failed; the job fails at the end.
+    parts = re.split(r'(?m)^# --- ', open(os.path.dirname(os.path.abspath(__file__)) + '/e2e_features.py').read()); failed = []
+    exec(parts[0])
+    for i, part in enumerate(parts[1:]):
+        title, code = part.split('\n', 1)
+        try: exec(code); no_crash(title)
+        except (AssertionError, SystemExit, IndexError, TypeError) as e:
+            failed.append(title); print(f'FAIL {title}\n{str(e)[:1500]}', flush=True); shot(f'fail{i}'); adb('logcat', '-c', check=False)
+            for p in (A, B): adb('am', 'force-stop', p)
+            for p, n in ((B, 'Ali'), (A, 'Bilal')):
+                start(p)
+                if find(n) and not find('Attach'): tap(find(n))
+    print('ALL PASSED' if not failed else f'FAILED PARTS: {failed}'); sys.exit(bool(failed))
 adb('am', 'force-stop', A); start(A); tap(wait('New chat')); wait('Allow contacts'); tap(still(lambda: wait('Enter a number'))); write('Mobile number', '03009999999'); tap(still(lambda: wait('Start chat'))); wait('is not on MEHAR CHAT'); tap(wait('Cancel', exact=True))
 adb('pm', 'grant', A, 'android.permission.READ_CONTACTS'); start(A); 
 if not find('Search name'): tap(wait('New chat'))

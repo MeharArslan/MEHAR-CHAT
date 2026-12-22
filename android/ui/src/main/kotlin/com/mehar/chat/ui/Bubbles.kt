@@ -157,7 +157,7 @@ private fun Transfer(rt: ChatRuntime, m: Message, f: FileRef, here: Boolean, dar
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun Attachment(rt: ChatRuntime, m: Message, f: FileRef, act: BubbleActions) {
-    val moving by rt.media.progress.collectAsStateWithLifecycle(); val here = remember(f.id, f.id in moving) { rt.media.has(f) }
+    val moving by rt.media.progress.collectAsStateWithLifecycle(); val arrived by rt.media.arrived.collectAsStateWithLifecycle(); val here = remember(f.id, arrived) { rt.media.has(f) }
     LaunchedEffect(f.id) { rt.autoLoad(f) }
     when (f.kind) {
         FileKind.IMAGE, FileKind.VIDEO -> {
