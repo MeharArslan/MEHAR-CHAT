@@ -1,14 +1,53 @@
 name: Build
-on: { push: { branches: [main] }, workflow_dispatch: {} }
+on: { push: { branches: [main] }, workflow_dispatch: {}, schedule: [{ cron: '17 3 * * 1' }] }
 permissions: { contents: read }
+concurrency: { group: build, cancel-in-progress: true }
 env: { RUST: 1.97.0 }
 jobs:
-  server:
+  # The encryption library is compiled and attack-tested again only when its source, lock file or toolchain changes.
+  native:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - id: lib
+        uses: actions/cache@v4
+        with:
+          key: olm-${{ env.RUST }}-${{ hashFiles('android/olm/native/**', 'android/olm/build-native.sh') }}
+          path: |
+            android/olm/jniLibs
+            android/olm/native/target/release/libmehar_olm.so
+      - if: steps.lib.outputs.cache-hit != 'true'
+        uses: actions/cache@v4
+        with: { path: '~/.cargo/registry', key: 'cargo-${{ hashFiles(''android/olm/native/Cargo.lock'') }}' }
+      - name: Attack tests and phone libraries
+        if: steps.lib.outputs.cache-hit != 'true'
+        run: |
+          rustup toolchain install $RUST --profile minimal -t aarch64-linux-android -t armv7-linux-androideabi -t x86_64-linux-android
+          rustup default $RUST
+          cargo install cargo-ndk --version 4.1.2 --locked
+          (cd android/olm/native && cargo test --release --locked && cargo build --release --locked)
+          export ANDROID_NDK_HOME="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
+          android/olm/build-native.sh
+
+  security:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
+      - name: Rust licences and advisories
+        run: |
+          curl -sfL https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-x86_64-unknown-linux-musl.tar.gz | tar xz -C "$RUNNER_TEMP"
+          export PATH="$(echo "$RUNNER_TEMP"/cargo-deny-*/):$PATH"
+          cd android/olm/native && cargo-deny --locked check && python3 ../notices.py && git diff --exit-code ../../../docs/RUST-DEPENDENCIES.md
+      - run: cd backend && npm audit --omit=dev --audit-level=moderate
+
+  server:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: backend/package-lock.json }
       - run: ls /usr/lib/postgresql/*/bin/initdb || (sudo apt-get update && sudo apt-get install -y postgresql)
       - run: cd backend && npm ci && npm run build && npm run typecheck && npm test
 
@@ -17,72 +56,93 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
-        with: { node-version: 24 }
+        with: { node-version: 24, cache: npm, cache-dependency-path: backend/package-lock.json }
       - run: sudo apt-get update && sudo apt-get install -y postgresql nginx && cd backend && npm ci
       - run: bash deploy/make-deploy.sh /tmp/deploy-mehar-chat.sh && sudo env "PATH=$PATH" bash deploy/ci-deploy-test.sh /tmp/deploy-mehar-chat.sh
 
-  app:
+  engine:
+    needs: native
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/cache/restore@v4
+        with:
+          key: olm-${{ env.RUST }}-${{ hashFiles('android/olm/native/**', 'android/olm/build-native.sh') }}
+          path: |
+            android/olm/jniLibs
+            android/olm/native/target/release/libmehar_olm.so
+          fail-on-cache-miss: true
       - uses: actions/setup-node@v4
-        with: { node-version: 22 }
+        with: { node-version: 22, cache: npm, cache-dependency-path: backend/package-lock.json }
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: 17 }
       - uses: gradle/actions/setup-gradle@v4
       - run: ls /usr/lib/postgresql/*/bin/initdb || (sudo apt-get update && sudo apt-get install -y postgresql)
-      - name: Rust
+      - name: App engine and encryption tests against the real server
+        run: (cd backend && npm ci && npm run build) && bash backend/test/with-postgres.sh bash android/core/ci-tests.sh
+
+  # The one app people install.
+  apk:
+    needs: native
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache/restore@v4
+        with:
+          key: olm-${{ env.RUST }}-${{ hashFiles('android/olm/native/**', 'android/olm/build-native.sh') }}
+          path: |
+            android/olm/jniLibs
+            android/olm/native/target/release/libmehar_olm.so
+          fail-on-cache-miss: true
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build MEHAR CHAT
+        env: { KEYSTORE_B64: '${{ secrets.KEYSTORE_B64 }}', KEYSTORE_PASSWORD: '${{ secrets.KEYSTORE_PASSWORD }}' }
         run: |
-          rustup toolchain install $RUST --profile minimal -t aarch64-linux-android -t armv7-linux-androideabi -t x86_64-linux-android
-          rustup default $RUST
-          cargo install cargo-ndk --version 4.1.2 --locked
-          curl -sfL https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-x86_64-unknown-linux-musl.tar.gz | tar xz -C "$RUNNER_TEMP"
-          cp "$RUNNER_TEMP"/cargo-deny-*/cargo-deny ~/.cargo/bin/
-      - name: Licences and security advisories
-        run: cd android/olm/native && cargo deny --locked check && python3 ../notices.py && git diff --exit-code ../../../docs/RUST-DEPENDENCIES.md
-      - name: Encryption attack tests
-        run: cd android/olm/native && cargo test --release --locked && cargo build --release --locked
-      - name: Encryption library for phones
+          [ -z "$KEYSTORE_B64" ] || { echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.p12"; export KEYSTORE_FILE="$RUNNER_TEMP/release.p12"; }
+          cd android && ./gradlew --stacktrace :app:assembleRelease :app:dependencies --configuration releaseRuntimeClasspath > build.log || { tail -80 build.log; exit 1; }
+      - name: One app, no test screens, only allowed licences
         run: |
-          export ANDROID_NDK_HOME="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
-          android/olm/build-native.sh
-      - name: App engine tests against the real server
-        run: |
-          set -o pipefail
-          (cd backend && npm ci && npm run build)
-          (bash backend/test/with-postgres.sh bash android/core/ci-tests.sh) 2>&1 | tee build.log
-      - name: Build APKs
-        run: |
-          set -o pipefail
-          cd android && ./gradlew --stacktrace :app:assembleDebug :app:assemblePerf 2>&1 | tee -a ../build.log
-          ./gradlew -q :app:dependencies --configuration releaseRuntimeClasspath > app/build/outputs/apk/android-dependencies.txt
-          python3 licences.py app/build/outputs/apk/android-dependencies.txt
-          for a in app/build/outputs/apk/*/*.apk; do echo "$a"; test "$(unzip -l "$a" | grep -c libmehar_olm.so)" = 3; done
-      - name: Test builds for the emulator
-        run: |
-          cp -r android/app/build/outputs/apk ship
-          cd android && ./gradlew -q -Pmehar.serverUrl=http://10.0.2.2:4977 :app:assembleDebug :app:assemblePerf
-          mkdir ../e2e-apks && cp -r app/build/outputs/apk/debug app/build/outputs/apk/perf ../e2e-apks/
-          rm -rf app/build/outputs/apk && mv ../ship app/build/outputs/apk
+          cd android && python3 licences.py build.log
+          A=$(ls app/build/outputs/apk/release/*.apk); mkdir -p ../out && cp "$A" ../out/MEHAR-CHAT.apk; B=$(ls -d $ANDROID_HOME/build-tools/* | tail -1)
+          $B/aapt2 dump badging ../out/MEHAR-CHAT.apk > b.txt; grep -E "^package|native-code|launchable" b.txt; [ "$(grep -c launchable-activity b.txt)" = 1 ]; grep -q "name='com.mehar.chat'" b.txt
+          ! $B/aapt2 dump xmltree --file AndroidManifest.xml ../out/MEHAR-CHAT.apk | grep -i perf
+          [ "$(unzip -l ../out/MEHAR-CHAT.apk | grep -c libmehar_olm.so)" = 2 ]; $B/apksigner verify --print-certs ../out/MEHAR-CHAT.apk | head -2; ls -l ../out
       - uses: actions/upload-artifact@v4
-        with: { name: e2e-apks, path: e2e-apks, retention-days: 1 }
-      - name: Show errors
-        if: failure()
-        run: |
-          grep -nE '^e: |error:|FAILURE|What went wrong|FAILED' -A4 build.log | head -80
+        with: { name: MEHAR-CHAT, path: out/MEHAR-CHAT.apk, if-no-files-found: error, compression-level: 0 }
+
+  # Internal builds for the emulator. Never for people.
+  test-apks:
+    needs: native
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache/restore@v4
+        with:
+          key: olm-${{ env.RUST }}-${{ hashFiles('android/olm/native/**', 'android/olm/build-native.sh') }}
+          path: |
+            android/olm/jniLibs
+            android/olm/native/target/release/libmehar_olm.so
+          fail-on-cache-miss: true
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - uses: gradle/actions/setup-gradle@v4
+      - run: cd android && ./gradlew -q -Pmehar.serverUrl=http://10.0.2.2:4977 -Pmehar.abis=x86_64 :app:assembleDebug :app:assemblePerf
       - uses: actions/upload-artifact@v4
-        with: { name: mehar-chat-apks, path: android/app/build/outputs/apk/, if-no-files-found: error }
+        with: { name: internal-test-apks, path: android/app/build/outputs/apk/, retention-days: 1 }
 
   emulator:
-    needs: app
+    needs: test-apks
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    strategy: { fail-fast: false, matrix: { api: [34] } }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
-        with: { node-version: 22 }
+        with: { node-version: 22, cache: npm, cache-dependency-path: backend/package-lock.json }
       - uses: actions/download-artifact@v4
-        with: { name: e2e-apks, path: e2e-apks }
+        with: { name: internal-test-apks, path: e2e-apks }
       - run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
@@ -90,10 +150,10 @@ jobs:
           cd backend && npm ci && npm run build
       - uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 34
+          api-level: ${{ matrix.api }}
           arch: x86_64
           profile: pixel_5
           ram-size: 3072M
           disk-size: 6000M
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          script: bash backend/test/with-postgres.sh bash android/e2e.sh
+          script: E2E_API=${{ matrix.api }} bash backend/test/with-postgres.sh bash android/e2e.sh

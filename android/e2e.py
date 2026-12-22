@@ -86,6 +86,15 @@ def send(t): typein(field, t); tap(still(lambda: wait('Send', exact=True)))
 send('Salam SECRET1'); wait('Salam SECRET1'); wait('Sent', exact=True); ok('message sent, one tick')
 start(B); wait('Salam SECRET1'); shot('list'); ok('received and decrypted by the other install'); tap(wait('Ali')); wait('Salam SECRET1'); time.sleep(2); send('Walaikum SECRET2'); wait('Sent', exact=True)
 start(A); wait('Walaikum SECRET2'); wait('Read', exact=True); shot('chat'); ok('reply received, blue ticks')
+# profile photos: both people have one; the app stops when it shows the first photo (0.4.0)
+import shutil, uuid
+def sql(q): return sh('psql', os.environ['DATABASE_URL'], '-Atc', q).strip()
+for phone, colour in (('+923001110001', 'orange'), ('+923001110002', 'purple')):
+    name = str(uuid.uuid4()); sh('convert', '-size', '640x640', f'gradient:{colour}-white', 'dp.jpg'); shutil.copy('dp.jpg', f"{os.environ['DATA_DIR']}/avatars/{name}"); sql(f"UPDATE users SET avatar_file = '{name}' WHERE phone = '{phone}'")
+def crashes(): return sh('adb', 'logcat', '-d', '-s', 'AndroidRuntime:E', check=False)
+for p in (A, B):
+    adb('am', 'force-stop', p); start(p); time.sleep(6); start(p); time.sleep(4); assert 'FATAL' not in crashes(), 'CRASH with a profile photo\n' + crashes()[-3500:]
+shot('photo'); ok('profile photos are shown in both builds'); start(A); tap(wait('Bilal')); wait('Walaikum SECRET2')
 adb('am', 'force-stop', B); send('app band hai SECRET3'); wait('Sent', exact=True); start(B); wait('SECRET3'); ok('message waited for a closed app')
 start(A); adb('svc', 'wifi', 'disable'); adb('svc', 'data', 'disable'); time.sleep(3); send('offline SECRET4'); wait('Waiting', exact=True); ok('offline message is kept, clock shown')
 adb('am', 'force-stop', A); adb('svc', 'wifi', 'enable'); adb('svc', 'data', 'enable'); time.sleep(6); start(A); tap(wait('Bilal')); wait('SECRET4')

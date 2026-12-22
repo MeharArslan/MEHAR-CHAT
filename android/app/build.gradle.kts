@@ -17,7 +17,8 @@ android {
         targetSdk = 36
         versionCode = 4
         versionName = "0.4.0"
-        ndk { abiFilters += setOf("arm64-v8a", "armeabi-v7a", "x86_64") }
+        // Phones only. The emulator tests ask for x86_64.
+        ndk { abiFilters += (providers.gradleProperty("mehar.abis").orNull ?: "arm64-v8a,armeabi-v7a").split(",") }
         buildConfigField("String", "SERVER_URL", prop("mehar.serverUrl"))
         buildConfigField("String", "FCM_PROJECT", prop("mehar.fcm.projectId"))
         buildConfigField("String", "FCM_APP", prop("mehar.fcm.appId"))
@@ -25,11 +26,14 @@ android {
         buildConfigField("String", "FCM_SENDER", prop("mehar.fcm.senderId"))
     }
     // One fixed key for test builds, so that a new test APK installs over the old one. Not a secret and never used for the release.
-    signingConfigs { create("test") { storeFile = file("test-signing.p12"); storeType = "PKCS12"; storePassword = "android"; keyAlias = "test"; keyPassword = "android" } }
+    signingConfigs { create("test") { storeFile = file("test-signing.p12"); storeType = "PKCS12"; storePassword = "android"; keyAlias = "test"; keyPassword = "android" }
+        // The real key lives only in the repository's secrets. Without it the app is signed with the test key.
+        System.getenv("KEYSTORE_FILE")?.let { f -> create("release") { storeFile = file(f); storeType = "PKCS12"; storePassword = System.getenv("KEYSTORE_PASSWORD"); keyAlias = "mehar"; keyPassword = System.getenv("KEYSTORE_PASSWORD") } }
+    }
     buildTypes {
         debug { applicationIdSuffix = ".debug"; signingConfig = signingConfigs.getByName("test") }
-        release { isMinifyEnabled = true; isShrinkResources = true; proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt")) }
-        // Same optimised code as release plus a test screen with generated data in its own database. Never published.
+        release { signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("test"); isMinifyEnabled = true; isShrinkResources = true; proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt")) }
+        // Internal, for CI only: the same optimised code as release plus a performance test that adb starts. Never given to people.
         create("perf") {
             initWith(getByName("release"))
             applicationIdSuffix = ".perf"
