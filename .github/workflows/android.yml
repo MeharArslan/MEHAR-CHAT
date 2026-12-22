@@ -136,7 +136,7 @@ jobs:
     needs: test-apks
     runs-on: ubuntu-24.04
     timeout-minutes: 45
-    strategy: { fail-fast: false, matrix: { api: [34] } }
+    strategy: { fail-fast: false, matrix: { include: [{ api: 34, part: chat }, { api: 34, part: features }, { api: 29, part: chat }, { api: 36, part: features }] } }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -152,8 +152,9 @@ jobs:
         with:
           api-level: ${{ matrix.api }}
           arch: x86_64
+          target: ${{ matrix.api == 36 && 'google_apis' || 'default' }}
           profile: pixel_5
           ram-size: 3072M
           disk-size: 6000M
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          script: E2E_API=${{ matrix.api }} bash backend/test/with-postgres.sh bash android/e2e.sh
+          script: E2E_API=${{ matrix.api }} E2E_PART=${{ matrix.part }} bash backend/test/with-postgres.sh bash android/e2e.sh

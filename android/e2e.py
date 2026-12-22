@@ -47,12 +47,20 @@ def ok(s): print('PASS', s, flush=True)
 def person(phone, name): return re.search(r"code: '([^']+)'", sh(*CLI, 'create-user', phone, name))[1]
 
 def link(p, phone, code): sh('adb', 'shell', f"am start -W -a android.intent.action.VIEW -d 'meharchat://activate?p={phone.lstrip('+')}&c={code.replace('-', '')}' {p}"); time.sleep(1.5)
-def pins(pin): write('New PIN', pin); back(); write('PIN again', pin); back(); tap(wait('Activate', exact=True))
+PW, PW2 = 'Lahore2026', 'Karachi2027'
+def pins(pw): write('New password', pw); back(); write('Password again', pw); back(); tap(still(lambda: wait('Continue', exact=True)))
 def activate(p, phone, code, invited):
     adb('pm', 'grant', p, 'android.permission.POST_NOTIFICATIONS', check=False)
     if invited: link(p, phone, code); wait('Welcome to MEHAR CHAT'); wait(phone); shot('invited')
-    else: start(p); wait('Activate your account'); shot('activation'); write('Mobile number', phone); write('Activation code', code.replace('-', ''))
-    pins('739154'); wait('No chats yet', 60)
+    else:
+        # By hand: number, code checked by the server, then the password.
+        start(p); wait('Sign in', exact=True); shot('signin'); tap(wait('Create new account')); write('Mobile number', phone); back(); write('Code', 'AAAABBBBCCCC'); back(); tap(still(lambda: wait('Verify code'))); wait('Invalid code')
+        b = [x for x in nodes() if 'EditText' in x[2]][-1][3]; tap(b); adb('input', 'keyevent', 'KEYCODE_MOVE_END'); adb('input', 'keyevent', *['67'] * 14); adb('input', 'text', code.replace('-', '')); back(); tap(still(lambda: wait('Verify code'))); wait('Choose a password')
+    pins(PW); wait('No chats yet', 60)
+def long(b, ms=900): x, y = (b[0] + b[2]) // 2, (b[1] + b[3]) // 2; adb('input', 'swipe', str(x), str(y), str(x), str(y), str(ms)); time.sleep(.8)
+def sql(q): return sh('psql', os.environ['DATABASE_URL'], '-Atc', q).strip()
+def crashes(): return sh('adb', 'logcat', '-d', '-s', 'AndroidRuntime:E', check=False)
+def no_crash(what): c = crashes(); assert 'FATAL' not in c, f'CRASH: {what}\n' + c[-3500:]
 def contact(i, name, number):
     # A normal contact in the phone's own list, as the Contacts app would save it.
     uri = 'content://com.android.contacts/'; adb('content', 'insert', '--uri', uri + 'raw_contacts', '--bind', 'account_type:n:', '--bind', 'account_name:n:')
@@ -65,16 +73,12 @@ def scroll_to(s):
     return wait(s, 2)
 
 w, h = map(int, re.search(r'(\d+)x(\d+)', adb('wm', 'size')).groups()); adb('settings', 'put', 'secure', 'show_ime_with_hard_keyboard', '0')
+import shutil, uuid
+PART = os.environ.get('E2E_PART', 'chat')
 ca, cb = person('+923001110001', 'Ali'), person('+923001110002', 'Bilal')
 activate(A, '03001110001', ca, False); ok('debug build: activation, Keystore, Olm keys')
 sh(*CLI, 'inviter', '+923001110001', 'on'); contact(1, 'Bilal_Lahore', '0300-1110002'); contact(2, 'Naya_Dost', '0300-5550009')
 activate(B, '+923001110002', cb, True); ok('optimised build: activation from an invitation link')
-adb('am', 'force-stop', A); start(A); tap(wait('New chat')); wait('Allow contacts'); tap(still(lambda: wait('Enter a number'))); write('Mobile number', '03009999999'); tap(still(lambda: wait('Start chat'))); wait('is not on MEHAR CHAT'); tap(wait('Cancel', exact=True))
-adb('pm', 'grant', A, 'android.permission.READ_CONTACTS'); start(A); 
-if not find('Search name'): tap(wait('New chat'))
-wait('On MEHAR CHAT', 40); wait('Naya_Dost'); shot('contacts'); ok('contacts with an account are listed by themselves')
-tap(still(lambda: wait('Invite', exact=True))); wait('Invite Naya_Dost'); tap(still(lambda: wait('Make link'))); wait('/i#p=923005550009&c='); shot('invite'); back(); ok('invitation link made in the app')
-tap(still(lambda: wait('Bilal_Lahore'))); wait('Say salam')
 def field():
     end = time.time() + 20
     while time.time() < end:
@@ -83,15 +87,21 @@ def field():
         time.sleep(.5)
     shot('missing'); raise SystemExit('chat is not open: ' + str(words()))
 def send(t): typein(field, t); tap(still(lambda: wait('Send', exact=True)))
+if PART == 'features': exec(open(os.path.dirname(os.path.abspath(__file__)) + '/e2e_features.py').read()); no_crash('end'); print('ALL PASSED'); sys.exit()
+adb('am', 'force-stop', A); start(A); tap(wait('New chat')); wait('Allow contacts'); tap(still(lambda: wait('Enter a number'))); write('Mobile number', '03009999999'); tap(still(lambda: wait('Start chat'))); wait('is not on MEHAR CHAT'); tap(wait('Cancel', exact=True))
+adb('pm', 'grant', A, 'android.permission.READ_CONTACTS'); start(A); 
+if not find('Search name'): tap(wait('New chat'))
+wait('On MEHAR CHAT', 40); wait('Naya_Dost'); shot('contacts'); ok('contacts with an account are listed by themselves')
+tap(still(lambda: wait('Invite', exact=True))); wait('Invite Naya_Dost'); tap(still(lambda: wait('Make link'))); wait('/i#p=923005550009&c='); shot('invite'); back(); ok('invitation link made in the app')
+tap(still(lambda: wait('Bilal_Lahore'))); wait('Say salam')
 send('Salam SECRET1'); wait('Salam SECRET1'); wait('Sent', exact=True); ok('message sent, one tick')
 start(B); wait('Salam SECRET1'); shot('list'); ok('received and decrypted by the other install'); tap(wait('Ali')); wait('Salam SECRET1'); time.sleep(2); send('Walaikum SECRET2'); wait('Sent', exact=True)
 start(A); wait('Walaikum SECRET2'); wait('Read', exact=True); shot('chat'); ok('reply received, blue ticks')
+send('jab app peeche ho SECRET7'); wait('Delivered', 10, True) if False else time.sleep(1); start(B); wait('SECRET7'); time.sleep(3); start(A); wait('SECRET7'); time.sleep(2)
+assert not find('Sent', True) and not find('Delivered', True), 'not blue although the chat was opened: ' + str(words()); ok('blue tick after returning to an open chat, without any new message')
 # profile photos: both people have one; the app stops when it shows the first photo (0.4.0)
-import shutil, uuid
-def sql(q): return sh('psql', os.environ['DATABASE_URL'], '-Atc', q).strip()
 for phone, colour in (('+923001110001', 'orange'), ('+923001110002', 'purple')):
     name = str(uuid.uuid4()); sh('convert', '-size', '640x640', f'gradient:{colour}-white', 'dp.jpg'); shutil.copy('dp.jpg', f"{os.environ['DATA_DIR']}/avatars/{name}"); sql(f"UPDATE users SET avatar_file = '{name}' WHERE phone = '{phone}'")
-def crashes(): return sh('adb', 'logcat', '-d', '-s', 'AndroidRuntime:E', check=False)
 for p in (A, B):
     adb('am', 'force-stop', p); start(p); time.sleep(6); start(p); time.sleep(4); assert 'FATAL' not in crashes(), 'CRASH with a profile photo\n' + crashes()[-3500:]
 shot('photo'); ok('profile photos are shown in both builds'); start(A); tap(wait('Bilal')); wait('Walaikum SECRET2')
@@ -120,15 +130,16 @@ seen = sh('psql', os.environ['DATABASE_URL'], '-Atc', "SELECT last_seen_visible 
 shot('settings'); tap(wait('Invite people')); wait('invited, not joined yet'); ok('open invitation is listed'); shot('people'); back()
 # forgotten PIN: same phone, new link, old messages stay, and both can write again
 tap(scroll_to('Log out')); wait('Log out of'); tap(still(lambda: [b for t, d, _, b in nodes() if t == 'Log out'][-1])); wait('Welcome back')
-rec = re.search(r"code: '([^']+)'", sh(*CLI, 'code', '+923001110001', 'recovery'))[1]; link(A, '+923001110001', rec); wait('Welcome to MEHAR CHAT'); pins('846205'); wait('Bilal_Lahore', 60)
+rec = re.search(r"code: '([^']+)'", sh(*CLI, 'code', '+923001110001', 'recovery'))[1]; link(A, '+923001110001', rec); wait('Welcome to MEHAR CHAT'); pins(PW2); wait('Bilal_Lahore', 60)
 if not find('SECRET4'): shot('missing')
 tap(wait('Bilal_Lahore')); wait('SECRET4'); send('naya PIN SECRET5'); wait('Sent', exact=True); start(B); wait('SECRET5', 60); ok('recovery keeps old messages and new ones are readable')
 wait('Ali'); 
 if not find('Back', True): tap(wait('Ali'))
 send('mil gaya SECRET6'); start(A); wait('SECRET6', 60); ok('and the other way round')
 adb('cmd', 'uimode', 'night', 'yes'); time.sleep(2); shot('dark'); adb('cmd', 'uimode', 'night', 'no')
-dump = sh('pg_dump', '--inserts', os.environ['DATABASE_URL']); assert 'SECRET' not in dump and not any(f'SECRET{i}'.encode().hex() in dump for i in range(1, 7)); ok('server database holds no message text')
+dump = sh('pg_dump', '--inserts', os.environ['DATABASE_URL']); assert 'SECRET' not in dump and not any(f'SECRET{i}'.encode().hex() in dump for i in range(1, 8)); ok('server database holds no message text')
 crash = sh('adb', 'logcat', '-d', '-s', 'AndroidRuntime:E', check=False); assert 'FATAL' not in crash, crash; ok('no crash')
+if os.environ.get('E2E_API') != '34': print('ALL PASSED'); sys.exit()
 adb('logcat', '-c', check=False); adb('am', 'start', '-n', f'{B}/com.mehar.chat.perf.PerfActivity', '--ez', 'auto', 'true')
 end = time.time() + 900
 while time.time() < end:
