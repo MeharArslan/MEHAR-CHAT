@@ -218,7 +218,7 @@ fun ChatScreen(rt: ChatRuntime, chatId: String, me: String, back: () -> Unit) {
         AlertDialog({ delete = emptyList() }, {
             Column(horizontalAlignment = Alignment.End) {
                 if (all) TextButton({ delete = emptyList(); marked = emptyList(); scope.launch {
-                    val p = try { l.forEach { rt.deleteForEveryone(it) }; null } catch (_: IOException) { "No internet. The message was not deleted." } catch (_: SignedOut) { "Signed out." } catch (_: ApiException) { "Older than 60 hours: this can only be deleted for you." }
+                    val p = try { l.forEach { rt.deleteForEveryone(it.id) }; null } catch (_: IOException) { "No internet. The message was not deleted." } catch (_: SignedOut) { "Signed out." } catch (_: ApiException) { "Older than 60 hours: this can only be deleted for you." }
                     p?.let { snack.showSnackbar(it) }
                 } }) { Text("Delete for everyone") }
                 TextButton({ delete = emptyList(); marked = emptyList(); act { l.forEach { rt.deleteForMe(it.id) } } }) { Text("Delete for me") }
