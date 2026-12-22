@@ -90,7 +90,7 @@ private fun WithCode(rt: ChatRuntime, forgot: Boolean, fixed: String?, phone: St
     var name by rememberSaveable { mutableStateOf("") }; var code by rememberSaveable { mutableStateOf("") }; var asked by rememberSaveable { mutableStateOf(false) }; var good by rememberSaveable { mutableStateOf(false) }
     var status by remember { mutableStateOf<String?>(null) }; var bad by remember { mutableStateOf(false) }; var busy by remember { mutableStateOf(false) }; val scope = rememberSafeScope(rt); val e164 = normalizePhone(phone)
     if (good && e164 != null) { NewPassword(rt, e164, code, if (forgot) "New password" else "Create your account", back); return }
-    fun ask() { if (e164 == null) { bad = true; status = "Enter a complete mobile number."; return }; busy = true; status = null; scope.launch { val p = attempt { rt.api.requestCode(e164, name.trim()) }; bad = p != null; status = p ?: "Request sent. When it is approved you will get a link or a code from the person who runs MEHAR CHAT for you, for example on WhatsApp. Codes are not sent by SMS."; if (p == null) asked = true; busy = false } }
+    fun ask() { if (e164 == null) { bad = true; status = "Enter a complete mobile number."; return }; busy = true; status = null; scope.launch { val p = attempt { rt.api.requestCode(e164, name.trim()) }; bad = p != null; status = p ?: "Request sent. The person who invited you will send you a link or a code, for example on WhatsApp. It does not come by SMS."; if (p == null) asked = true; busy = false } }
     fun check() {
         if (e164 == null || busy) return
         busy = true; bad = false; status = "Verifying…"
