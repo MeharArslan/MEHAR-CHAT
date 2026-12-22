@@ -141,7 +141,7 @@ class PerfActivity : ComponentActivity() {
             val size = if (c == 0) 50_000 else 754
             db.chats().save(Chat("c$c", "p$c", "Contact ${c + 1}", "salam kal milte hain", now - c * 3_600_000L, c % 2 == 0, if (c % 2 == 0) MessageState.READ else null, null, if (c % 7 == 0) c else 0, pinnedAt = if (c < 3) now else null).toRow())
             (1..size).chunked(2_000).forEach { part ->
-                db.withTransaction { db.messages().insertAll(part.map { s -> MessageRow(0, "c$c-$s", "c$c", if (s % 3 == 0) "me" else "p$c", s % 3 == 0, s.toLong(), s.toLong(), now - (size - s) * 240_000L, MessageState.READ.ordinal, List(r.nextInt(2, 28)) { words[r.nextInt(words.size)] }.joinToString(" "), null, "", "", s % 50 == 0, false, false, false) }) }
+                db.withTransaction { db.messages().insertAll(part.map { s -> MessageRow(0, "c$c-$s", "c$c", if (s % 3 == 0) "me" else "p$c", s % 3 == 0, s.toLong(), s.toLong(), now - (size - s) * 240_000L, MessageState.READ.ordinal, List(r.nextInt(2, 28)) { words[r.nextInt(words.size)] }.joinToString(" "), null, "", "", s % 50 == 0, false, false, false, null) }) }
                 withContext(Dispatchers.Main) { step = "creating messages: chat ${c + 1} of 200" }
             }
         }
