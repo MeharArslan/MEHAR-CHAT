@@ -1,0 +1,34 @@
+# Test report 0.4.1
+
+Run [51176581434](https://github.com/MeharArslan/MEHAR-CHAT/actions/runs/51176581434): all jobs passed. **No physical phone has been tested yet.** Emulator tests touch the real screens of two separately installed copies against the real server: a debug build and the optimised build, which has the same code as the consumer APK plus the internal performance screen.
+
+S = server tests (46). E = app engine with the real encryption library against the real server (50). U = emulator, touching the screen.
+
+| Feature | Implemented | Tested | Test type | Remaining |
+|---|---|---|---|---|
+| Profile photo: choose, crop, upload, viewer | Yes | Yes | U Android 14, 16 | Physical phones |
+| Photo upload crash | Fixed | Reproduced, then passes | U 10, 14, 16 | Second phone's own log was not available |
+| One consumer app | Yes | Yes | CI checks the APK | Release key not made yet |
+| Sign in with number and password | Yes | Yes | S, E, U | Accounts with an old PIN need one code first |
+| New account: request, approval, code, password | Yes | Yes | S, U | No SMS |
+| Forgotten password through a new link | Yes | Yes | S, U | The only inviter needs the server command for himself |
+| Ticks and read receipts | Fixed | Yes | S, E, U | Physical phones |
+| Photo in chat | Yes | Yes | E, U | Camera button not tested |
+| Document | Yes | Yes | U | Opening in another app not tested |
+| Video | Yes | **No** | | Sending and playing. Sent uncompressed, up to 100 MB |
+| Audio file | Yes | **No** | | |
+| Voice message, slide to cancel | Yes | Yes | U | Lock, listening before sending and speed not tested |
+| Location from the map | Yes | Yes | U | "Current location" not tested |
+| Swipe to reply, quoted message | Yes | Yes | U | |
+| Forward, delete for everyone, delete chat | Yes | Yes | S, E, U | |
+| Mark as unread | Yes | Yes | S, E, U | |
+| Emoji keyboard, any reaction, removal | Yes | Yes | U | |
+| "typing" / "recording audio" | Yes | Partly | S (typing) | The "recording" text not tested |
+| Online and last seen | Yes | Partly | S, U | |
+| App lock | Yes | **No** | | |
+| Crash report question | Yes | Server side only | S | |
+| Offline queue, restart, reconnect | Yes | Yes | E, U | |
+| End-to-end encryption | Yes | Yes | 9 attack tests, E, U | Two physical phones; no outside audit |
+| **Background push (FCM)** | Code ready | **No** | | Needs the Firebase project. Until then the phone checks about every 15 minutes, later if Android saves battery |
+| Phone database upgrade from 0.4.0 | Written | **No** | | Not used now: the consumer app starts new |
+| 200,000 messages | Yes | Queries and memory | U 14 | Smooth scrolling can only be judged on a phone; the emulator has no graphics chip |
