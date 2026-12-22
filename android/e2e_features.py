@@ -58,6 +58,6 @@ b = [x for x in nodes() if 'EditText' in x[2]][-1][3]; tap(b); adb('input', 'key
 start(A); send('naye phone par SECRET8'); wait('Sent', 30, True) if not find('Read', True) else None; start(B); wait('SECRET8', 60); ok('and messages reach it')
 
 # --- a new person asks for a code; the inviter approves on the phone; nothing happens on the server's command line
-adb('pm', 'clear', B); start(B); tap(wait('Create new account')); write('Mobile number', '03007770001'); write('Your name', 'Nayi'); back(); tap(still(lambda: wait('Get code'))); wait('Request sent'); shot('request')
+adb('pm', 'clear', B); adb('pm', 'grant', B, 'android.permission.POST_NOTIFICATIONS', check=False); start(B); tap(wait('Create new account')); write('Mobile number', '03007770001'); write('Your name', 'Nayi'); back(); tap(still(lambda: wait('Get code'))); wait('Request sent'); shot('request')
 start(A); back(); tap(wait('Settings', exact=True)); tap(still(lambda: wait('Invite people'))); wait('Nayi', 30); shot('asked'); tap(wait('Approve')); tap(still(lambda: wait('Make link'))); t = wait('/i#p=923007770001&c='); code = re.search(r'&c=([A-Z0-9]{12})', ' '.join(words()))[1]; back()
 start(B); b = [x for x in nodes() if 'EditText' in x[2]][-1][3]; tap(b); adb('input', 'text', code); back(); tap(still(lambda: wait('Verify code'))); wait('Choose a password'); pins(PW2); wait('No chats yet', 60); ok('new account: request, approval on the phone, code, password')

@@ -6,11 +6,16 @@ A, B, ACT = 'com.mehar.chat.debug', 'com.mehar.chat.perf', 'com.mehar.chat.app.M
 CLI = os.environ['CLI'].split()
 def sh(*a, check=True): return subprocess.run(a, check=check, capture_output=True, text=True).stdout
 def adb(*a, check=True): return sh('adb', 'shell', *a, check=check)
-def nodes():
+def nodes(again=3):
     for _ in range(5):
         if 'dumped' in adb('uiautomator', 'dump', '/sdcard/u.xml', check=False):
-            try: return [(n.get('text') or '', n.get('content-desc') or '', n.get('class') or '', [int(x) for x in re.findall(r'\d+', n.get('bounds'))]) for n in ET.fromstring(adb('cat', '/sdcard/u.xml')).iter('node')]
-            except ET.ParseError: pass
+            try: l = [(n.get('text') or '', n.get('content-desc') or '', n.get('class') or '', [int(x) for x in re.findall(r'\d+', n.get('bounds'))]) for n in ET.fromstring(adb('cat', '/sdcard/u.xml')).iter('node')]
+            except ET.ParseError: time.sleep(1); continue
+            # The slow emulator's own launcher sometimes stops answering. Our app is never waved through here.
+            if again and any("isn't responding" in t and 'MEHAR' not in t for t, *_ in l):
+                w = [b for t, _, _, b in l if t == 'Wait']
+                if w: adb('input', 'tap', str((w[0][0] + w[0][2]) // 2), str((w[0][1] + w[0][3]) // 2)); time.sleep(2); return nodes(again - 1)
+            return l
         time.sleep(1)
     return []
 def words(): return [x for t, d, _, _ in nodes() for x in (t, d) if x]
@@ -83,7 +88,7 @@ def field():
     end = time.time() + 20
     while time.time() < end:
         l = [b for x, _, c, b in nodes() if 'EditText' in c]
-        if l and find('Back', True): return l[-1]
+        if l and find('Back', True): return l[0 if find('Search emoji') else -1]
         time.sleep(.5)
     shot('missing'); raise SystemExit('chat is not open: ' + str(words()))
 def send(t): typein(field, t); tap(still(lambda: wait('Send', exact=True)))

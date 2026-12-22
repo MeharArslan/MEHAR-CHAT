@@ -154,7 +154,7 @@ fun ChatScreen(rt: ChatRuntime, chatId: String, me: String, back: () -> Unit) {
                 }
             }
             if (c?.blocked == true) TextButton({ act { rt.block(c.peerId, false) } }, Modifier.fillMaxWidth().padding(8.dp)) { Text("You blocked ${c.name}. Tap to unblock.") }
-            else Composer(rt, text ?: TextFieldValue(), { if (it.text != text?.text) typed = true; text = it }, editing != null, { attach = true }, ::say, { on -> rt.typing(chatId, on, true) },
+            else Composer(rt, text ?: TextFieldValue(), { if (it.text != text?.text) typed = true; text = it }, editing != null, (editing ?: reply)?.id, { attach = true }, ::say, { on -> rt.typing(chatId, on, true) },
                 { take -> val r = reply?.id; reply = null; startAt = null; act { rt.send(chatId, "", r, listOf(rt.media.prepareVoice(take.file, take.ms, take.wave))) } }) {
                 val t = text?.text.orEmpty().trim(); val e = editing; val r = reply
                 if (t.isNotEmpty()) { text = TextFieldValue(); editing = null; reply = null; unread = null; act { if (e != null) { rt.edit(e.id, t); text = TextFieldValue(c?.draft.orEmpty()) } else { startAt = null; rt.send(chatId, t, r?.id) } } }
