@@ -33,3 +33,13 @@ On the phone, private keys, sessions and login tokens are encrypted with a key h
 - Contacts: only SHA-256 of each number is sent, and nothing is stored. Phone numbers are few enough that hashes can be guessed by whoever runs the server, so this is protection against storage, not against a dishonest server. Lookups are limited to 10,000 numbers per account per day.
 - App lock uses the phone's own screen lock. It hides the app from someone holding the unlocked phone; it is not extra encryption.
 - `android/app/test-signing.p12` signs **test** builds only. It is in the repository on purpose, like Android's debug key. The release needs its own private key.
+
+## 0.4.1
+
+- **Password on a new phone.** Number and password are enough, without a code. This is easier, and weaker than password plus code: someone who learns the password can sign in. It does not show them old messages, and people who chat with the account see the changed-key warning. Accounts that still have only a PIN keep needing a code.
+- **No SMS.** Codes are made and checked by the server and handed over by an inviter. Nothing proves that a person owns a number except that the inviter knows them.
+- **Files.** Photos, videos, sound and documents are encrypted on the phone (AES-256-CTR with SHA-256, Matrix attachment format). The key and small preview travel only inside the Olm message. On the phone they stay encrypted; opening a document in another app makes a readable copy that is erased at the next start.
+- A sent photo is re-encoded, which removes its location data. **Videos, audio files and documents are sent as they are**, including any location or author data inside.
+- **Map.** Choosing a place loads pictures from openstreetmap.org, which then sees the phone's address and the area looked at. The receiver loads nothing.
+- **Notifications.** A push holds no sender and no text. The phone fetches and decrypts the message, then builds the notification itself, so previews do not weaken the encryption; they can be switched off.
+- The message database on the phone is protected by Android's app isolation, not by an extra password.

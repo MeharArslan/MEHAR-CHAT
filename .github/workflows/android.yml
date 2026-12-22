@@ -101,16 +101,28 @@ jobs:
         env: { KEYSTORE_B64: '${{ secrets.KEYSTORE_B64 }}', KEYSTORE_PASSWORD: '${{ secrets.KEYSTORE_PASSWORD }}' }
         run: |
           [ -z "$KEYSTORE_B64" ] || { echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.p12"; export KEYSTORE_FILE="$RUNNER_TEMP/release.p12"; }
-          cd android && ./gradlew --stacktrace :app:assembleRelease :app:dependencies --configuration releaseRuntimeClasspath > build.log || { tail -80 build.log; exit 1; }
-      - name: One app, no test screens, only allowed licences
+          cd android && ./gradlew --stacktrace --profile :app:assembleRelease -x lintVitalRelease > build.log || { tail -80 build.log; exit 1; }
+          python3 times.py | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: One app and no test screens
         run: |
-          cd android && python3 licences.py build.log
-          A=$(ls app/build/outputs/apk/release/*.apk); mkdir -p ../out && cp "$A" ../out/MEHAR-CHAT.apk; B=$(ls -d $ANDROID_HOME/build-tools/* | tail -1)
+          cd android; A=$(ls app/build/outputs/apk/release/*.apk); mkdir -p ../out && cp "$A" ../out/MEHAR-CHAT.apk; B=$(ls -d $ANDROID_HOME/build-tools/* | tail -1)
           $B/aapt2 dump badging ../out/MEHAR-CHAT.apk > b.txt; grep -E "^package|native-code|launchable" b.txt; [ "$(grep -c launchable-activity b.txt)" = 1 ]; grep -q "name='com.mehar.chat'" b.txt
           ! $B/aapt2 dump xmltree --file AndroidManifest.xml ../out/MEHAR-CHAT.apk | grep -i perf
           [ "$(unzip -l ../out/MEHAR-CHAT.apk | grep -c libmehar_olm.so)" = 2 ]; $B/apksigner verify --print-certs ../out/MEHAR-CHAT.apk | head -2; ls -l ../out
       - uses: actions/upload-artifact@v4
         with: { name: MEHAR-CHAT, path: out/MEHAR-CHAT.apk, if-no-files-found: error, compression-level: 0 }
+
+  # Android's own checks and the licences of every library in the app. Beside the build, so nobody waits for them.
+  checks:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - uses: gradle/actions/setup-gradle@v4
+      - run: |
+          cd android && ./gradlew -q :app:dependencies --configuration releaseRuntimeClasspath > dependencies.txt && python3 licences.py dependencies.txt
+          mkdir -p olm/jniLibs && ./gradlew :app:lintVitalRelease
 
   # Internal builds for the emulator. Never for people.
   test-apks:

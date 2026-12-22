@@ -82,3 +82,18 @@ Events carrying `seq` are also in `/v1/sync`. If a `seq` is skipped, call sync.
 | `GET /app` | public | the APK put there with `mehar-chat publish-app < app.apk` |
 
 An inviter is chosen on the server: `mehar-chat inviter <phone> on|off`.
+
+## 0.4.1
+
+| Call | What |
+|---|---|
+| `POST /v1/auth/login/new-phone` `{phone,password,device}` | Existing account on a new phone. Needs a password (8+ characters, letters and more); a PIN gives 403 `code_needed`. 5 tries per number in 15 minutes and 20 a day, the same for numbers without an account |
+| `POST /v1/auth/code/request` `{phone,name}` | Always 202. Inviters see it and decide. No SMS is sent |
+| `POST /v1/auth/code/check` `{phone,code}` | `valid`, `expired` or `invalid` |
+| `POST /v1/crash` | Crash report, only after the person agreed |
+| `GET /v1/invites` | also `requests`; `DELETE /v1/invites/requests/:phone` ignores one |
+| `PATCH /v1/conversations/:id` | also `unread`, and `remove` (delete chat, only for the caller) |
+| `GET /v1/messages/:id/info` | sent, delivered and read times of my own message |
+| `typing_start` | also `what`: `text` or `audio`; only reaches people who may see "online" |
+
+**Deleting.** "For everyone" works for 60 hours after sending (`DELETE_WINDOW_HOURS`), only for one's own messages. "Delete chat" clears only the caller's side.

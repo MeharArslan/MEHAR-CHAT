@@ -12,6 +12,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -49,13 +50,13 @@ internal object EmojiBook {
 /** Categories, search, recent, often used; long press shows skin tones. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun EmojiPicker(modifier: Modifier = Modifier, onSearchFocus: () -> Unit = {}, pick: (String) -> Unit) {
+internal fun EmojiPicker(modifier: Modifier = Modifier, onSearch: (Boolean) -> Unit = {}, pick: (String) -> Unit) {
     val c = LocalContext.current; val groups by produceState<List<EmojiGroup>?>(null) { value = EmojiBook.load(c) }
     var query by remember { mutableStateOf("") }; var tab by remember { mutableIntStateOf(0) }; var tones by remember { mutableStateOf<Emoji?>(null) }
     val recent = remember { EmojiBook.recent(c) }; val often = remember { EmojiBook.frequent(c).take(16) }
     fun choose(e: String) { EmojiBook.used(c, e); pick(e) }
     Column(modifier) {
-        OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), placeholder = { Text("Search emoji") }, singleLine = true)
+        OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp).onFocusChanged { onSearch(it.isFocused) }, placeholder = { Text("Search emoji") }, singleLine = true)
         val g = groups
         if (g == null) { Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }; return@Column }
         if (query.isBlank()) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
@@ -63,7 +64,7 @@ internal fun EmojiPicker(modifier: Modifier = Modifier, onSearchFocus: () -> Uni
         }
         val byText = remember(g) { g.flatMap { it.list }.associateBy { it.text } }
         val shown = remember(g, query, tab) {
-            when { query.isNotBlank() -> query.lowercase().trim().split(' ').let { q -> g.flatMap { it.list }.filter { e -> q.all { w -> e.words.split(' ').any { it.startsWith(w) } } } }; tab > 0 -> g[tab - 1].list; else -> emptyList() }
+            when { query.isNotBlank() -> query.lowercase().trim().split(' ').let { q -> g.flatMap { it.list }.filter { e -> q.all { w -> e.words.split(' ').any { it.startsWith(w) } } }.sortedBy { !it.words.startsWith(q[0]) } }; tab > 0 -> g[tab - 1].list; else -> emptyList() }
         }
         LazyVerticalGrid(GridCells.Adaptive(46.dp), Modifier.fillMaxWidth().weight(1f), contentPadding = PaddingValues(8.dp)) {
             @Composable fun cell(e: String, full: Emoji?) = Box(Modifier.size(46.dp).semantics { contentDescription = full?.words?.substringBefore("  ")?.take(40) ?: e }.combinedClickable(onLongClick = { if (full?.skins?.isNotEmpty() == true) tones = full }, onClick = { choose(e) }), Alignment.Center) { Text(e, fontSize = 26.sp) }

@@ -11,7 +11,7 @@ start(A); tap(wait('New chat')); tap(still(lambda: wait('Bilal_Lahore', 40))); w
 start(B); tap(wait('Ali')); wait('Salam pehla'); time.sleep(1)
 
 # --- profile photo: choose, crop, save, and the app is still where it was
-start(B); back(); tap(wait('Settings', exact=True)); tap(still(lambda: wait('+923001110002'))); tap(still(lambda: wait('Add photo'))); pick_photo(); wait('Move and zoom', 30); time.sleep(2); shot('crop'); adb('input', 'swipe', str(w // 2), str(h // 2), str(w // 2 + 150), str(h // 2), '300'); tap(still(lambda: wait('Save', exact=True))); wait('Change photo', 40); no_crash('photo upload'); shot('profile')
+home(B); tap(wait('Settings', exact=True)); tap(still(lambda: wait('+923001110002'))); tap(still(lambda: wait('Add photo'))); pick_photo(); wait('Move and zoom', 30); time.sleep(2); shot('crop'); adb('input', 'swipe', str(w // 2), str(h // 2), str(w // 2 + 150), str(h // 2), '300'); tap(still(lambda: wait('Save', exact=True))); wait('Change photo', 40); no_crash('photo upload'); shot('profile')
 assert sql("SELECT avatar_file IS NOT NULL FROM users WHERE phone = '+923001110002'") == 't'; tap(wait('Show photo', 5) if find('Show photo') else [w // 2 - 20, 420, w // 2 + 20, 460]); time.sleep(2); shot('dpview'); back()
 adb('am', 'force-stop', B); start(B); wait('Ali'); time.sleep(3); no_crash('restart after photo upload'); ok('profile photo: crop, upload, restart, on the optimised build')
 start(A); time.sleep(4); no_crash('other person sees the photo'); ok('the other person sees the photo and nothing stops')
@@ -42,7 +42,7 @@ start(A); b = still(lambda: wait('\U0001F600')); long(b); wait('Forward'); shot(
 start(A); tap(still(lambda: wait('\U0001F680'))); tap(still(lambda: wait('Tap to remove'))); time.sleep(2); start(B); time.sleep(2); assert not find('\U0001F680'); ok('own reaction removed on both sides')
 
 # --- swipe to reply, jump to the original
-send('hisab bhej do'); start(A); b = still(lambda: wait('hisab bhej do')); y = (b[1] + b[3]) // 2; adb('input', 'swipe', str(b[0] + 40), str(y), str(b[0] + 520), str(y), '350'); wait('Cancel reply'); send('bhej diya REPLY1'); start(B); wait('REPLY1', 30); shot('quote'); assert sum('hisab bhej do' in t for t in words()) >= 1; tap(still(lambda: wait('Go to message') if find('Go to message') else [b2 for t, d, _, b2 in nodes() if 'hisab bhej do' in t][-1])); no_crash('jump'); ok('swipe to reply with the quoted message')
+send('Hisab bhej do'); start(A); b = still(lambda: wait('Hisab bhej do')); y = (b[1] + b[3]) // 2; adb('input', 'swipe', str(b[0] + 40), str(y), str(b[0] + 520), str(y), '350'); wait('Cancel reply'); send('bhej diya REPLY1'); start(B); wait('REPLY1', 30); shot('quote'); assert sum('Hisab bhej do' in t for t in words()) >= 1; tap(still(lambda: wait('Go to message') if find('Go to message') else [b2 for t, d, _, b2 in nodes() if 'Hisab bhej do' in t][-1])); no_crash('jump'); ok('swipe to reply with the quoted message')
 
 # --- place from the map
 start(A); tap(still(lambda: wait('Attach'))); tap(still(lambda: wait('Location'))); wait('Send the place'); time.sleep(5); shot('map'); tap(wait('Send the place')); wait('Open in maps', 40); start(B); wait('Open in maps', 40); shot('place'); ok('location sent and shown')
@@ -50,7 +50,7 @@ start(A); tap(still(lambda: wait('Attach'))); tap(still(lambda: wait('Location')
 # --- forward, delete for everyone, delete chat, unread mark
 start(A); b = still(lambda: wait('REPLY1')); long(b); tap(still(lambda: wait('Forward'))); wait('Forward to'); tap(still(lambda: wait('Bilal_Lahore'))); tap(wait('Send (1)')); start(B); wait('Forwarded', 30); ok('forward')
 start(A); b = [x for x in nodes() if 'REPLY1' in x[0]][-1][3]; long(b); tap(still(lambda: wait('Delete', exact=True))); tap(still(lambda: wait('Delete for everyone'))); wait('You deleted this message'); start(B); wait('This message was deleted', 30); ok('delete for everyone')
-start(B); back(); long(wait('Ali')); tap(still(lambda: wait('Mark as unread'))); time.sleep(3); assert sql('SELECT count(*) FROM conversation_members WHERE marked_unread') == '1'; long(wait('Ali')); shot('chatmenu'); tap(still(lambda: wait('Delete chat'))); wait('keeps their copy'); tap(still(lambda: [b3 for t, d, _, b3 in nodes() if t == 'Delete chat'][-1])); wait('No chats yet', 20); start(A); wait('hisab bhej do'); ok('delete chat removes only my copy')
+home(B); long(wait('Ali')); tap(still(lambda: wait('Mark as unread'))); time.sleep(3); assert sql('SELECT count(*) FROM conversation_members WHERE marked_unread') == '1'; long(wait('Ali')); shot('chatmenu'); tap(still(lambda: wait('Delete chat'))); wait('keeps their copy'); tap(still(lambda: [b3 for t, d, _, b3 in nodes() if t == 'Delete chat'][-1])); wait('No chats yet', 20); start(A); wait('Hisab bhej do'); ok('delete chat removes only my copy')
 
 # --- the same account on a cleared phone: number and password, no code
 adb('pm', 'clear', B); adb('pm', 'grant', B, 'android.permission.POST_NOTIFICATIONS'); start(B); write('Mobile number', '03001110002'); write('Password', 'galat12345'); back(); tap(still(lambda: [b4 for t, d, _, b4 in nodes() if t == 'Sign in'][-1])); wait('Wrong number or password')
@@ -59,5 +59,5 @@ start(A); send('naye phone par SECRET8'); wait('Sent', 30, True) if not find('Re
 
 # --- a new person asks for a code; the inviter approves on the phone; nothing happens on the server's command line
 adb('pm', 'clear', B); adb('pm', 'grant', B, 'android.permission.POST_NOTIFICATIONS', check=False); start(B); tap(wait('Create new account')); write('Mobile number', '03007770001'); write('Your name', 'Nayi'); back(); tap(still(lambda: wait('Get code'))); wait('Request sent'); shot('request')
-start(A); back(); tap(wait('Settings', exact=True)); tap(still(lambda: wait('Invite people'))); wait('Nayi', 30); shot('asked'); tap(wait('Approve')); tap(still(lambda: wait('Make link'))); t = wait('/i#p=923007770001&c='); code = re.search(r'&c=([A-Z0-9]{12})', ' '.join(words()))[1]; back()
+home(A); tap(wait('Settings', exact=True)); tap(still(lambda: wait('Invite people'))); wait('Nayi', 30); shot('asked'); tap(wait('Approve')); tap(still(lambda: wait('Make link'))); t = wait('/i#p=923007770001&c='); code = re.search(r'&c=([A-Z0-9]{12})', ' '.join(words()))[1]; back()
 start(B); b = [x for x in nodes() if 'EditText' in x[2]][-1][3]; tap(b); adb('input', 'text', code); back(); tap(still(lambda: wait('Verify code'))); wait('Choose a password'); pins(PW2); wait('No chats yet', 60); ok('new account: request, approval on the phone, code, password')

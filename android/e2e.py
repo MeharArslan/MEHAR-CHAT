@@ -91,6 +91,11 @@ def field():
         if l and find('Back', True): return l[0 if find('Search emoji') else -1]
         time.sleep(.5)
     shot('missing'); raise SystemExit('chat is not open: ' + str(words()))
+def home(p):
+    start(p)
+    for _ in range(5):
+        if find('Settings', True) and not find('Back', True): return
+        back()
 def send(t): typein(field, t); tap(still(lambda: wait('Send', exact=True)))
 if PART == 'features':
     # Every part runs even when an earlier one failed; the job fails at the end.

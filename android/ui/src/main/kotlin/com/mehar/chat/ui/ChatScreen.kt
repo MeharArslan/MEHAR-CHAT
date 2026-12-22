@@ -64,7 +64,7 @@ fun ChatScreen(rt: ChatRuntime, chatId: String, me: String, back: () -> Unit) {
     var reply by remember { mutableStateOf<Message?>(null) }; var editing by remember { mutableStateOf<Message?>(null) }; var delete by remember { mutableStateOf<List<Message>>(emptyList()) }; var forward by remember { mutableStateOf<List<String>>(emptyList()) }; var about by remember { mutableStateOf<Message?>(null) }
     var text by remember(chatId) { mutableStateOf<TextFieldValue?>(null) }; var flash by remember { mutableStateOf<String?>(null) }; var target by remember { mutableStateOf<String?>(null) }
     var attach by remember { mutableStateOf(false) }; var preview by remember { mutableStateOf<List<Picked>>(emptyList()) }; var place by remember { mutableStateOf(false) }; var viewer by remember { mutableStateOf<Pair<Message, FileRef>?>(null) }; var photo by remember { mutableStateOf(false) }
-    var unread by remember(chatId) { mutableStateOf<Unread?>(null) }; var shown by remember(chatId) { mutableStateOf(false) }; var front by remember { mutableStateOf(false) }
+    var unread by remember(chatId) { mutableStateOf<Unread?>(null) }; var shown by remember(chatId) { mutableStateOf(false) }; var front by remember { mutableStateOf(false) }; var panel by remember { mutableStateOf(false) }
     val c = chat; val name = c?.name.orEmpty()
     fun say(t: String) { scope.launch { snack.showSnackbar(t) } }
     fun act(run: suspend () -> Unit) { scope.launch { attempt(run)?.let { snack.showSnackbar(it) } } }
@@ -127,7 +127,7 @@ fun ChatScreen(rt: ChatRuntime, chatId: String, me: String, back: () -> Unit) {
             )
         },
     ) { pad ->
-        Column(Modifier.padding(pad).fillMaxSize().navigationBarsPadding().imePadding()) {
+        Column(Modifier.padding(pad).fillMaxSize().navigationBarsPadding().then(if (panel) Modifier else Modifier.imePadding())) {
             if (c?.securityNotice == true) Surface(color = MaterialTheme.colorScheme.primaryContainer) {
                 Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(if (c.hold) "${c.name}'s security key changed after you verified it. Nothing is being sent. Check with them before you continue." else "${c.name} is using a new phone or key. Confirm with them if you did not expect this.", Modifier.weight(1f).padding(vertical = 10.dp), style = MaterialTheme.typography.bodySmall)
@@ -154,7 +154,7 @@ fun ChatScreen(rt: ChatRuntime, chatId: String, me: String, back: () -> Unit) {
                 }
             }
             if (c?.blocked == true) TextButton({ act { rt.block(c.peerId, false) } }, Modifier.fillMaxWidth().padding(8.dp)) { Text("You blocked ${c.name}. Tap to unblock.") }
-            else Composer(rt, text ?: TextFieldValue(), { if (it.text != text?.text) typed = true; text = it }, editing != null, (editing ?: reply)?.id, { attach = true }, ::say, { on -> rt.typing(chatId, on, true) },
+            else Composer(rt, text ?: TextFieldValue(), { if (it.text != text?.text) typed = true; text = it }, editing != null, (editing ?: reply)?.id, { attach = true }, ::say, { on -> rt.typing(chatId, on, true) }, { panel = it },
                 { take -> val r = reply?.id; reply = null; startAt = null; act { rt.send(chatId, "", r, listOf(rt.media.prepareVoice(take.file, take.ms, take.wave))) } }) {
                 val t = text?.text.orEmpty().trim(); val e = editing; val r = reply
                 if (t.isNotEmpty()) { text = TextFieldValue(); editing = null; reply = null; unread = null; act { if (e != null) { rt.edit(e.id, t); text = TextFieldValue(c?.draft.orEmpty()) } else { startAt = null; rt.send(chatId, t, r?.id) } } }

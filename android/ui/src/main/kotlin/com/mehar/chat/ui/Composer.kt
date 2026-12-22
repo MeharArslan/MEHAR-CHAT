@@ -40,10 +40,11 @@ private enum class Rec { OFF, HOLD, LOCKED }
 
 /** Text, emoji and voice. [send] is called with trimmed text; [voice] with a finished recording. */
 @Composable
-internal fun Composer(rt: ChatRuntime, text: TextFieldValue, setText: (TextFieldValue) -> Unit, editing: Boolean, answering: String?, attach: () -> Unit, say: (String) -> Unit, recording: (Boolean) -> Unit, voice: (VoiceRecorder.Take) -> Unit, send: () -> Unit) {
+internal fun Composer(rt: ChatRuntime, text: TextFieldValue, setText: (TextFieldValue) -> Unit, editing: Boolean, answering: String?, attach: () -> Unit, say: (String) -> Unit, recording: (Boolean) -> Unit, panel: (Boolean) -> Unit, voice: (VoiceRecorder.Take) -> Unit, send: () -> Unit) {
     var emoji by remember { mutableStateOf(false) }; val keys = LocalSoftwareKeyboardController.current; val focus = remember { FocusRequester() }; val focusManager = androidx.compose.ui.platform.LocalFocusManager.current; val haptic = LocalHapticFeedback.current
     var rec by remember { mutableStateOf(Rec.OFF) }; var take by remember { mutableStateOf<VoiceRecorder.Take?>(null) }; var ms by remember { mutableLongStateOf(0) }; val live = remember { mutableStateListOf<Int>() }; var shift by remember { mutableFloatStateOf(0f) }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { yes -> say(if (yes) "Now hold the microphone to record." else "Without the microphone permission voice messages cannot be recorded.") }
+    var searching by remember { mutableStateOf(false) }; LaunchedEffect(emoji, searching) { panel(emoji && !searching) }
     androidx.activity.compose.BackHandler(emoji) { emoji = false }
     LaunchedEffect(answering) { if (answering != null && rec == Rec.OFF && take == null) { emoji = false; delay(150); runCatching { focus.requestFocus() }; keys?.show() } }
 
@@ -100,7 +101,7 @@ internal fun Composer(rt: ChatRuntime, text: TextFieldValue, setText: (TextField
                 }, shape = androidx.compose.foundation.shape.CircleShape, color = if (rec == Rec.HOLD) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary) { Box(contentAlignment = Alignment.Center) { Icon(MIcons.Mic, "Hold to record", tint = MaterialTheme.colorScheme.onPrimary) } }
             }
         }
-        if (emoji && take == null) EmojiPicker(Modifier.fillMaxWidth().height(320.dp)) { e ->
+        if (emoji && take == null) EmojiPicker(Modifier.fillMaxWidth().height(320.dp), { searching = it }) { e ->
             val s = text.selection; setText(TextFieldValue(text.text.replaceRange(s.min, s.max, e), TextRange(s.min + e.length)))
         }
     }
