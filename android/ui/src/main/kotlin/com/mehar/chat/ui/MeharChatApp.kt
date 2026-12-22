@@ -125,13 +125,14 @@ private fun Home(rt: ChatRuntime, theme: ThemeChoice, setTheme: (ThemeChoice) ->
             if (tab == 1) SettingsTab(rt, theme, setTheme)
             else {
                 val all = chats; val q = query.orEmpty(); val shown = all.orEmpty().filter { q.isBlank() || it.name.contains(q, true) }
-                if (all != null && shown.isEmpty() && hits.isEmpty()) Text(if (q.isNotBlank()) "Nothing found" else if (archived) "No archived chats" else "No chats yet. Tap + to start one.", Modifier.align(Alignment.Center), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 LazyColumn(Modifier.fillMaxSize()) {
                     if (!archived && q.isBlank()) item("archive") { ListItem({ Text("Archived", color = MaterialTheme.colorScheme.primary) }, Modifier.clickable { archived = true }) }
                     items(shown, { it.id }, { "chat" }) { c -> ChatItem(c, rt, open) }
                     if (hits.isNotEmpty()) item("h") { Text("Messages", Modifier.padding(16.dp, 12.dp), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary) }
                     items(hits, { it.row }, { "hit" }) { m -> ListItem({ Text(all.orEmpty().firstOrNull { it.id == m.chatId }?.name ?: "Chat") }, Modifier.clickable { open(m.chatId) }, supportingContent = { Text(m.text, maxLines = 2, overflow = TextOverflow.Ellipsis) }, trailingContent = { Text(listTime(m.at)) }) }
                 }
+                // After the list, so that screen readers can reach it.
+                if (all != null && shown.isEmpty() && hits.isEmpty()) Text(if (q.isNotBlank()) "Nothing found" else if (archived) "No archived chats" else "No chats yet. Tap + to start one.", Modifier.align(Alignment.Center), color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }

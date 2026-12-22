@@ -14,7 +14,7 @@ def nodes():
         time.sleep(1)
     return []
 def words(): return [x for t, d, _, _ in nodes() for x in (t, d) if x]
-def find(s, exact=False): return next((b for t, d, _, b in nodes() if (s in (t, d) if exact else s in t or s in d)), None)
+def find(s, exact=False): return next((b for t, d, _, b in nodes() if (any(s in x.split(', ') for x in (t, d)) if exact else s in t or s in d)), None)
 def wait(s, sec=30, exact=False):
     end = time.time() + sec
     while time.time() < end:
@@ -45,16 +45,16 @@ activate(B, '03001110002', cb); ok('optimised build: activation')
 start(A); tap(wait('New chat')); write('Mobile number', '03001110002'); tap(wait('Start chat')); wait('Bilal')
 def send(t): write('Message', t) if find('Message', True) else (tap(next(b for x, _, c, b in nodes() if 'EditText' in c)), adb('input', 'text', t.replace(' ', '%s'))); tap(wait('Send', exact=True))
 send('Salam SECRET1'); wait('Salam SECRET1'); wait('Sent', exact=True); ok('message sent, one tick')
-start(B); wait('Salam SECRET1'); shot('list'); ok('received and decrypted by the other install'); tap(wait('Ali', exact=True)); wait('Salam SECRET1'); time.sleep(2); send('Walaikum SECRET2'); wait('Sent', exact=True)
+start(B); wait('Salam SECRET1'); shot('list'); ok('received and decrypted by the other install'); tap(wait('Ali')); wait('Salam SECRET1'); time.sleep(2); send('Walaikum SECRET2'); wait('Sent', exact=True)
 start(A); wait('Walaikum SECRET2'); wait('Read', exact=True); shot('chat'); ok('reply received, blue ticks')
 adb('am', 'force-stop', B); send('app band hai SECRET3'); wait('Sent', exact=True); start(B); wait('SECRET3'); ok('message waited for a closed app')
 start(A); adb('svc', 'wifi', 'disable'); adb('svc', 'data', 'disable'); time.sleep(3); send('offline SECRET4'); wait('Waiting', exact=True); ok('offline message is kept, clock shown')
-adb('am', 'force-stop', A); adb('svc', 'wifi', 'enable'); adb('svc', 'data', 'enable'); time.sleep(6); start(A); tap(wait('Bilal', exact=True)); wait('SECRET4')
+adb('am', 'force-stop', A); adb('svc', 'wifi', 'enable'); adb('svc', 'data', 'enable'); time.sleep(6); start(A); tap(wait('Bilal')); wait('SECRET4')
 end = time.time() + 90
 while time.time() < end and find('Waiting', True): time.sleep(2)
 assert not find('Waiting', True), 'offline message was never sent'; ok('sent after restart and reconnection')
 start(B); wait('SECRET4', 40); ok('and received once: ' + str(sum('SECRET4' in t for t, *_ in nodes())))
-start(A); tap(wait('Bilal', exact=True)); wait('Verify Bilal'); shot('verify'); mine = [t for t in words() if re.fullmatch(r'([0-9A-F]{4} ){15}[0-9A-F]{4}', t)]; back()
+start(A); tap(wait('Bilal')); wait('Verify Bilal'); shot('verify'); mine = [t for t in words() if re.fullmatch(r'([0-9A-F]{4} ){15}[0-9A-F]{4}', t)]; back()
 assert len(mine) == 2, mine; ok('verification screen shows both keys')
 adb('cmd', 'uimode', 'night', 'yes'); time.sleep(2); shot('dark'); adb('cmd', 'uimode', 'night', 'no')
 dump = sh('pg_dump', '--inserts', os.environ['DATABASE_URL']); assert 'SECRET' not in dump and not any(f'SECRET{i}'.encode().hex() in dump for i in range(1, 5)); ok('server database holds no message text')
