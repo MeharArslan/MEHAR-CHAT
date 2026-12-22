@@ -1,7 +1,7 @@
 """Prints where the build time went, from Gradle's own --profile report."""
 import glob, re, sys, html
 f = sorted(glob.glob('build/reports/profile/*.html'))[-1]; t = open(f).read()
-def secs(s): return sum(float(n) * {'h': 3600, 'm': 60, 's': 1}[u] for n, u in re.findall(r'([\d.]+)(h|m|s)(?!\w)', s))
+def secs(s): return sum(float(n) * {'h': 3600, 'm': 60, 's': 1}[u] for n, u in re.findall(r'([\d.]+)(h|m|s)', s))
 rows = re.findall(r'<td class="indentPath">\s*(:[^<]+?)\s*</td>\s*<td class="numeric">\s*([^<]+?)\s*</td>\s*<td>\s*([^<]*?)\s*</td>', t)
 summary = re.findall(r'<td>\s*(Total Build Time|Startup|Settings and buildSrc|Loading Projects|Configuring Projects|Artifact Transforms|Task Execution)\s*</td>\s*<td class="numeric">\s*([^<]+?)\s*</td>', t)
 for k, v in summary: print(f'{secs(v):7.1f}s  {k}')
