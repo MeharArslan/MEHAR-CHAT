@@ -12,6 +12,15 @@ jobs:
       - run: ls /usr/lib/postgresql/*/bin/initdb || (sudo apt-get update && sudo apt-get install -y postgresql)
       - run: cd backend && npm ci && npm run build && npm run typecheck && npm test
 
+  deploy:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - run: sudo apt-get update && sudo apt-get install -y postgresql nginx && cd backend && npm ci
+      - run: bash deploy/make-deploy.sh /tmp/deploy-mehar-chat.sh && sudo env "PATH=$PATH" bash deploy/ci-deploy-test.sh /tmp/deploy-mehar-chat.sh
+
   app:
     runs-on: ubuntu-24.04
     steps:
