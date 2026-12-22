@@ -13,3 +13,6 @@ android/build.log
 android/olm/native/target/
 android/olm/jniLibs/
 build.log
+e2e-apks/
+server.log
+*.png.tmp

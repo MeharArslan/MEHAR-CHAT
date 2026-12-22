@@ -55,6 +55,7 @@ class PerfActivity : ComponentActivity() {
         enableEdgeToEdge(); window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         val h = Handler(HandlerThread("frames").apply { start() }.looper)
         window.addOnFrameMetricsAvailableListener({ _: Window, m: FrameMetrics, _: Int -> frames += m.getMetric(FrameMetrics.TOTAL_DURATION) }, h)
+        if (savedInstanceState == null && intent.getBooleanExtra("auto", false)) lifecycleScope.launch { delay(500); run() }
         setContent {
             MeharTheme {
                 Surface(Modifier.fillMaxSize()) {
@@ -79,7 +80,7 @@ class PerfActivity : ComponentActivity() {
 
     private suspend fun run() {
         val out = StringBuilder("MEHAR CHAT 0.3.0 perf\n${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE}\n")
-        fun line(s: String) { out.append(s).append('\n'); report = out.toString() }
+        fun line(s: String) { out.append(s).append('\n'); report = out.toString(); android.util.Log.i("MEHAR_PERF", s) }
         step = "checking encryption"; withContext(Dispatchers.Default) { encryption() }.forEach(::line)
         val m = db.messages()
         if (withContext(Dispatchers.IO) { m.get("c199-754") } == null) { step = "creating messages"; line("fill: ${time { fill() }.first} ms") }
@@ -96,7 +97,7 @@ class PerfActivity : ComponentActivity() {
         show = 1; delay(1_000); scroll("chat list", chatList, 6, 2_500f, ::line)
         show = 2; delay(1_500); scroll("messages", messageList, 60, 3_000f, ::line)
         line("scrolled to row ${messageList.firstVisibleItemIndex}, memory after: ${memory()} MB")
-        show = 0; step = "done"
+        show = 0; step = "done"; android.util.Log.i("MEHAR_PERF", "DONE")
     }
 
     /** Proves that the native library for THIS phone works: two identities, real Olm, tampering and a bad key. */

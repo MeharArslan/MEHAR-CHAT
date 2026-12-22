@@ -47,10 +47,44 @@ jobs:
           set -o pipefail
           cd android && ./gradlew --stacktrace :app:assembleDebug :app:assemblePerf 2>&1 | tee -a ../build.log
           ./gradlew -q :app:dependencies --configuration releaseRuntimeClasspath > app/build/outputs/apk/android-dependencies.txt
+          python3 licences.py app/build/outputs/apk/android-dependencies.txt
           for a in app/build/outputs/apk/*/*.apk; do echo "$a"; test "$(unzip -l "$a" | grep -c libmehar_olm.so)" = 3; done
+      - name: Test builds for the emulator
+        run: |
+          cp -r android/app/build/outputs/apk ship
+          cd android && ./gradlew -q -Pmehar.serverUrl=http://10.0.2.2:4977 :app:assembleDebug :app:assemblePerf
+          mkdir ../e2e-apks && cp -r app/build/outputs/apk/debug app/build/outputs/apk/perf ../e2e-apks/
+          rm -rf app/build/outputs/apk && mv ../ship app/build/outputs/apk
+      - uses: actions/upload-artifact@v4
+        with: { name: e2e-apks, path: e2e-apks, retention-days: 1 }
       - name: Show errors
         if: failure()
         run: |
           grep -nE '^e: |error:|FAILURE|What went wrong|FAILED' -A4 build.log | head -80
       - uses: actions/upload-artifact@v4
         with: { name: mehar-chat-apks, path: android/app/build/outputs/apk/, if-no-files-found: error }
+
+  emulator:
+    needs: app
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: actions/download-artifact@v4
+        with: { name: e2e-apks, path: e2e-apks }
+      - run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          sudo apt-get update && sudo apt-get install -y imagemagick postgresql
+          cd backend && npm ci && npm run build
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          profile: pixel_5
+          ram-size: 3072M
+          disk-size: 6000M
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: bash backend/test/with-postgres.sh bash android/e2e.sh
