@@ -79,6 +79,7 @@ export class Admin {
       const r = await t.one(
         `INSERT INTO activation_codes (user_id, purpose, code_hash, expires_at) VALUES ($1,$2,$3, now() + $4 * interval '1 hour') RETURNING expires_at`,
         [userId, purpose, sha256(code), this.cfg.CODE_TTL_HOURS]);
+      await t.rows('DELETE FROM code_requests WHERE phone = (SELECT phone FROM users WHERE id = $1)', [userId]);
       await audit(t, actor, `code.${purpose}`, userId);
       return { code: code.match(/.{4}/g)!.join('-'), purpose, expiresAt: r.expires_at as Date };
     });

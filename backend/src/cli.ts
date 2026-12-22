@@ -17,6 +17,7 @@ const HELP = `mehar-chat admin (run on the VPS)
   code <phone> activate|new_device|recovery
   inviter <phone> on|off               may invite people from inside the app
   publish-app < app.apk                puts the APK behind the 'Install the app' button of invitations
+  crashes [n]                          crash reports people agreed to send
   users | devices <phone> | logs
   disable <phone> | enable <phone>
   revoke-device <phone> <deviceId>
@@ -46,6 +47,8 @@ try {
     const f = await open(tmp), head = Buffer.alloc(4); const { size } = await f.stat(); await f.read(head, 0, 4, 0); await f.close();
     if (head.toString('latin1') !== 'PK\x03\x04' || size < 1_000_000) { await rm(tmp); throw new ApiError(400, 'this is not an APK file'); }
     await rename(tmp, join(dir, 'mehar-chat.apk')); console.log(`published, ${(size / 1e6).toFixed(1)} MB: open /app on the server address to check`);
+  } else if (cmd === 'crashes') {
+    for (const c of await db.rows('SELECT * FROM crash_reports ORDER BY id DESC LIMIT $1', [Number(a) || 5])) console.log(`--- ${c.created_at.toISOString()} app ${c.app}, ${c.phone_model}, Android ${c.android}\n${c.trace}\n`);
   } else if (cmd === 'users') console.table(await admin.users());
   else if (cmd === 'devices') console.table(await admin.devices(await admin.userIdByPhone(arg(a))));
   else if (cmd === 'logs') console.table(await admin.logs(50));

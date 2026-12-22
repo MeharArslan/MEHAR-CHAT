@@ -66,9 +66,17 @@ export class Phone {
   async activateRaw(code: string, pin = PIN) {
     return this.call('POST', '/v1/auth/activate', { phone: this.phone, code, pin, device: { name: 'Test phone', suite: 'olm-v1', identity: this.publicIdentity(), keys: this.makeKeys() } });
   }
+  async newPhone(password: string) {
+    const r = await this.call('POST', '/v1/auth/login/new-phone', { phone: this.phone, password, device: { name: 'New phone', suite: 'olm-v1', identity: this.publicIdentity(), keys: this.makeKeys() } });
+    if (r.status === 201) this.took(r);
+    return r;
+  }
   async activate(code: string, pin = PIN) {
     const r = await this.activateRaw(code, pin);
     if (r.status !== 201) throw new Error('activate ' + JSON.stringify(r.body));
+    this.took(r);
+  }
+  private took(r: { body: any }) {
     Object.assign(this, { userId: r.body.userId, deviceId: r.body.deviceId, deviceNumber: r.body.deviceNumber, deviceSecret: r.body.deviceSecret, token: r.body.accessToken, refresh: r.body.refreshToken });
   }
   async call(method: string, path: string, body?: any, headers: Record<string, string> = {}): Promise<{ status: number; body: any; raw: Buffer }> {

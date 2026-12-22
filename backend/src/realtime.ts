@@ -122,10 +122,11 @@ export class Realtime {
     on('message_read', readSchema, 600, (d) => this.messages.read(p, d.conversationId, d.upToSeq));
     on('presence', z.object({ userId: z.uuid() }), 120, async (d) => ({ presence: await this.presenceOf(p.userId, d.userId) }));
     for (const event of ['typing_start', 'typing_stop'] as const)
-      on(event, z.object({ conversationId: z.uuid() }), 120, async (d) => {
+      on(event, z.object({ conversationId: z.uuid(), what: z.enum(['text', 'audio']).default('text') }), 120, async (d) => {
         const c = await this.messages.conversation(this.db, d.conversationId, p.userId);
-        const blocked = await this.db.one('SELECT 1 FROM blocked_users WHERE (blocker_id = $1 AND blocked_id = $2) OR (blocker_id = $2 AND blocked_id = $1)', [p.userId, c.peerId]);
-        if (!blocked) this.io.to(`user:${c.peerId}`).emit(event, { conversationId: c.id, userId: p.userId });
+        // Shown only to someone who may also see "online"; that rule includes blocking.
+        if ((await this.audience(p.userId, 'online_visible')).some((r) => r.id === c.peerId))
+          this.io.to(`user:${c.peerId}`).emit(event, { conversationId: c.id, userId: p.userId, what: d.what });
       });
 
     s.on('disconnect', () => {

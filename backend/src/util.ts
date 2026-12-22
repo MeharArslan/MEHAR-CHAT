@@ -39,6 +39,10 @@ export function assertStrongPin(pin: string) {
   if (pin.length < 6 || pin.length > 64 || run || /^(.)\1+$/.test(pin)) throw new ApiError(400, 'weak_pin');
 }
 
+const COMMON = /^(password|pass|qwerty|asdf|admin|welcome|iloveyou|pakistan|mehar|letmein|abc)[\W\d_]*$/i;
+/** Strong enough to protect an account on its own: a new phone may sign in with it. */
+export const isPassword = (s: string) => s.length >= 8 && s.length <= 64 && /\p{L}/u.test(s) && /[^\p{L}]/u.test(s) && new Set(s).size >= 5 && !COMMON.test(s);
+
 /** Fixed-window counters in memory. Enough for one process; swap for Redis if this ever runs as several. */
 export class RateLimiter {
   private hits = new Map<string, { n: number; until: number }>();

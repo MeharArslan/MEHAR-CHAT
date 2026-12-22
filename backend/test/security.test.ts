@@ -245,3 +245,41 @@ describe('invitations and privacy', () => {
     const d = await a.call('GET', '/app'); expect([d.status, d.raw.toString()]).toEqual([200, 'APK']);
   });
 });
+
+describe('password sign-in, code requests, chat list actions', () => {
+  const PW = 'Lahore#2026';
+  it('a new phone signs in with number and password, a PIN alone is not enough, and tries are limited alike for every number', async () => {
+    const { a, b } = await setup({ RATE_SCALE: 1, MAX_DEVICES: 2 });
+    const np = (p: Phone, password: string) => p.newPhone(password);
+    const pin = new Phone(w, a.phone); expect((await np(pin, PIN)).body.error).toBe('code_needed'); expect((await np(pin, 'x'.repeat(9))).body.error).toBe('invalid_login');
+    expect((await a.call('POST', '/v1/auth/pin', { currentPin: PIN, newPin: PW })).status).toBe(204);
+    const a2 = new Phone(w, a.phone), r = await np(a2, PW); expect(r.status).toBe(201); expect(r.body.deviceId).not.toBe(a.deviceId);
+    expect((await a.call('GET', '/v1/me')).status).toBe(200); // the first phone stays
+    const a3 = new Phone(w, a.phone); expect((await np(a3, PW)).status).toBe(201); // limit 2: the phone unused for longest is signed out
+    expect((await w.db.one('SELECT count(*)::int AS n FROM devices WHERE user_id = $1 AND revoked_at IS NULL', [a.userId])).n).toBe(2);
+    const ghost = new Phone(w, '+923009990000'), seen: number[][] = [];
+    for (const p of [new Phone(w, b.phone), ghost]) { const l = []; for (let i = 0; i < 6; i++) l.push((await np(p, `wrong-pass-${i}`)).status); seen.push(l); }
+    expect(seen[0]).toEqual([401, 401, 401, 401, 401, 429]); expect(seen[1]).toEqual(seen[0]);
+    expect((await login(b)).status).toBe(200); // the owner's own phone is not locked by a stranger
+  });
+  it('code requests look the same for every number, reach the inviter only, and codes are checked by the server', async () => {
+    const { a, b } = await setup(); await w.srv.admin.setInviter(a.userId, true, 't'); const n = new Phone(w, '+923005550007');
+    for (const phone of [b.phone, n.phone]) expect((await n.call('POST', '/v1/auth/code/request', { phone, name: 'Naya' })).status).toBe(202);
+    const list = (await a.call('GET', '/v1/invites')).body.requests; expect(list.map((x: any) => [x.phone, x.member]).sort()).toEqual([[b.phone, true], [n.phone, false]]);
+    expect((await a.call('GET', '/v1/sync?since=0')).body.events.some((e: any) => e.type === 'code_requested')).toBe(true); expect((await b.call('GET', '/v1/invites')).status).toBe(403);
+    const { code } = (await a.call('POST', '/v1/invites', { phone: n.phone, name: 'Naya' })).body, check = async (c: string) => (await n.call('POST', '/v1/auth/code/check', { phone: n.phone, code: c })).body.status;
+    expect([await check(code), await check('AAAA-BBBB-CCCC')]).toEqual(['valid', 'invalid']); expect((await a.call('GET', '/v1/invites')).body.requests.length).toBe(1);
+    await w.db.rows(`UPDATE activation_codes SET expires_at = now() - interval '1 minute'`); expect(await check(code)).toBe('expired');
+    expect((await a.call('DELETE', `/v1/invites/requests/${encodeURIComponent(b.phone)}`)).status).toBe(204); expect((await a.call('GET', '/v1/invites')).body.requests).toEqual([]);
+  });
+  it('delete chat and mark unread touch only my own list; a new message brings the chat back', async () => {
+    const { a, b, c } = await setup(); const row = async (p: Phone) => (await p.call('GET', '/v1/conversations')).body.conversations[0];
+    await a.send(c, b, 'one'); await b.call('PATCH', `/v1/conversations/${c}`, { unread: true }); expect((await row(b)).markedUnread).toBe(true);
+    await b.call('POST', '/v1/receipts/read', { conversationId: c, upToSeq: 1 }); expect((await row(b)).markedUnread).toBe(false);
+    await b.call('PATCH', `/v1/conversations/${c}`, { remove: true }); expect(await row(b)).toMatchObject({ hidden: true, clearedSeq: 1 }); expect(await row(a)).toMatchObject({ hidden: false, clearedSeq: 0 });
+    await a.send(c, b, 'two'); expect((await row(b)).hidden).toBe(false);
+    await b.call('PATCH', `/v1/conversations/${c}`, { remove: true }); await b.openChat(a); expect((await row(b)).hidden).toBe(false);
+    const id = (await a.call('GET', `/v1/conversations/${c}/messages`)).body.messages[0].id; expect((await a.call('GET', `/v1/messages/${id}/info`)).body.sentAt).toBeTruthy(); expect((await b.call('GET', `/v1/messages/${id}/info`)).status).toBe(404);
+    a.token = ''; expect((await a.call('POST', '/v1/crash', { app: '0.4.1', model: 'Test', android: '16', trace: 'java.lang.X\n at y' })).status).toBe(202);
+  });
+});

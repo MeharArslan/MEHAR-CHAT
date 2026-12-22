@@ -24,6 +24,8 @@ export async function cleanup(db: Db, files: Files, cfg: Config) {
   await db.rows(`DELETE FROM authentication_sessions WHERE expires_at < now() OR revoked_at < now() - interval '7 days'`);
   await db.rows('DELETE FROM admin_sessions WHERE expires_at < now()');
   await db.rows(`DELETE FROM activation_codes WHERE expires_at < now() - interval '7 days' OR used_at < now() - interval '30 days'`);
+  await db.rows(`DELETE FROM code_requests WHERE created_at < now() - interval '3 days'`);
+  await db.rows(`DELETE FROM crash_reports WHERE created_at < now() - interval '60 days'`);
   await db.rows('DELETE FROM contact_lookup_usage WHERE day < current_date - 2');
   return { attachments: old.length };
 }

@@ -4,13 +4,13 @@ import { rename, writeFile } from 'node:fs/promises';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { z } from 'zod';
 import type { Admin, Role } from './admin.js';
-import { activateSchema, announceDevices, audit, b64, loginSchema, keysSchema, storeKeys, type Auth, type Principal } from './auth.js';
+import { activateSchema, newPhoneSchema, announceDevices, audit, b64, loginSchema, keysSchema, storeKeys, type Auth, type Principal } from './auth.js';
 import type { Config } from './config.js';
 import type { Db } from './db.js';
 import type { Files } from './files.js';
 import { idsSchema, MAY_SEE, NOT_BLOCKED, readSchema, sendSchema, type Messages } from './messages.js';
 import type { Realtime } from './realtime.js';
-import { ApiError, log, type RateLimiter } from './util.js';
+import { normalizePhone, ApiError, log, type RateLimiter } from './util.js';
 
 export type Deps = { db: Db; cfg: Config; auth: Auth; messages: Messages; files: Files; admin: Admin; limits: RateLimiter; rt: () => Realtime };
 
@@ -82,6 +82,34 @@ export function publicApp({ db, cfg, auth, messages, files, admin, limits, rt }:
     limits.take(`act:${ip(q)}`, 10, 15 * MIN);
     r.status(201).json(await auth.activate(parse(activateSchema, q.body)));
   });
+  /** Number and password on a new phone. Counted per number before anything is looked up, so every number answers alike. */
+  app.post('/v1/auth/login/new-phone', json, async (q, r) => {
+    limits.take(`login:${ip(q)}`, 20, 15 * MIN);
+    const b = parse(newPhoneSchema, q.body), phone = normalizePhone(b.phone);
+    limits.take(`pw:${phone}`, 5, 15 * MIN); limits.take(`pwday:${phone}`, 20, 24 * HOUR);
+    r.status(201).json(await auth.loginNewPhone(b));
+  });
+  app.post('/v1/auth/code/request', json, async (q, r) => {
+    limits.take(`code:${ip(q)}`, 10, HOUR);
+    const b = parse(z.object({ phone: z.string().max(24), name: z.string().trim().max(60).default('') }), q.body);
+    limits.take(`code:${normalizePhone(b.phone)}`, 3, HOUR);
+    await auth.requestCode(b.phone, b.name);
+    r.sendStatus(202);
+  });
+  app.post('/v1/auth/code/check', json, async (q, r) => {
+    limits.take(`act:${ip(q)}`, 10, 15 * MIN);
+    const b = parse(z.object({ phone: z.string().max(24), code: z.string().max(32) }), q.body);
+    r.json(await auth.checkCode(b.phone, b.code));
+  });
+  /** Sent only after the person agrees. Open, because the app may crash before anyone can sign in. */
+  app.post('/v1/crash', express.json({ limit: '24kb' }), async (q, r) => {
+    limits.take(`crash:${ip(q)}`, 10, HOUR);
+    const b = parse(z.object({ app: z.string().max(40), model: z.string().max(80), android: z.string().max(40), trace: z.string().min(1).max(16_000) }), q.body);
+    await db.rows('INSERT INTO crash_reports (app, phone_model, android, trace) VALUES ($1,$2,$3,$4)', [b.app, b.model, b.android, b.trace]);
+    await db.rows('DELETE FROM crash_reports WHERE id <= (SELECT max(id) FROM crash_reports) - 500');
+    r.sendStatus(202);
+  });
+
   app.post('/v1/auth/login', json, async (q, r) => {
     limits.take(`login:${ip(q)}`, 20, 15 * MIN);
     r.json(await auth.login(parse(loginSchema, q.body)));
@@ -179,7 +207,14 @@ export function publicApp({ db, cfg, auth, messages, files, admin, limits, rt }:
   };
   app.get('/v1/invites', async (_q, r) => {
     await inviter(r);
-    r.json({ people: await db.rows(`SELECT phone, display_name AS name, status FROM users WHERE status <> 'deleted' AND id <> $1 ORDER BY status DESC, lower(display_name)`, [me(r).userId]) });
+    r.json({ people: await db.rows(`SELECT phone, display_name AS name, status FROM users WHERE status <> 'deleted' AND id <> $1 ORDER BY status DESC, lower(display_name)`, [me(r).userId]),
+      requests: await db.rows(`SELECT c.phone, coalesce(u.display_name, c.name) AS name, coalesce(u.status = 'active', false) AS member, c.created_at AS at
+        FROM code_requests c LEFT JOIN users u ON u.phone = c.phone WHERE u.status IS DISTINCT FROM 'disabled' AND c.phone <> (SELECT phone FROM users WHERE id = $1) ORDER BY c.created_at DESC LIMIT 100`, [me(r).userId]) });
+  });
+  app.delete('/v1/invites/requests/:phone', async (q, r) => {
+    await inviter(r);
+    await db.rows('DELETE FROM code_requests WHERE phone = $1', [normalizePhone(q.params.phone!)]);
+    r.sendStatus(204);
   });
   app.post('/v1/invites', json, async (q, r) => {
     const actor = await inviter(r);
@@ -306,10 +341,12 @@ export function publicApp({ db, cfg, auth, messages, files, admin, limits, rt }:
   });
   app.patch('/v1/conversations/:id', json, async (q, r) => {
     const b = parse(z.strictObject({ pinned: z.boolean().optional(), archived: z.boolean().optional(),
-      mutedUntil: z.iso.datetime().transform((s) => new Date(s)).nullable().optional(), clear: z.boolean().optional() }), q.body);
+      mutedUntil: z.iso.datetime().transform((s) => new Date(s)).nullable().optional(), clear: z.boolean().optional(),
+      unread: z.boolean().optional(), remove: z.boolean().optional() }), q.body);
     await messages.updateMember(me(r), uuid(q.params.id), b);
     r.sendStatus(204);
   });
+  app.get('/v1/messages/:id/info', async (q, r) => { r.json(await messages.info(me(r), uuid(q.params.id))); });
   app.get('/v1/conversations/:id/messages', async (q, r) => {
     const o = parse(z.object({ before: z.coerce.number().int().min(1).default(Number.MAX_SAFE_INTEGER), limit: z.coerce.number().int().min(1).max(200).default(50) }), q.query);
     r.json({ messages: await messages.history(me(r), uuid(q.params.id), o.before, o.limit) });

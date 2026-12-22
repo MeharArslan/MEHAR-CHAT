@@ -47,7 +47,11 @@ export class Messages {
       const peer = await t.one(`SELECT 1 FROM users u WHERE u.id = $1 AND u.status = 'active' AND ${NOT_BLOCKED('$1', '$2')}`, [peerId, p.userId]);
       const [a, b] = [p.userId, peerId].sort();
       let c = await t.one('SELECT id FROM conversations WHERE user_a = $1 AND user_b = $2', [a, b]);
-      if (c) return { id: c.id as string, created: false };
+      if (c) {
+        const shown = await t.one('UPDATE conversation_members SET hidden = false WHERE conversation_id = $1 AND user_id = $2 AND hidden RETURNING 1', [c.id, p.userId]);
+        if (shown) t.addEvent(p.userId, 'conversation_update', { conversationId: c.id, change: 'created' });
+        return { id: c.id as string, created: false };
+      }
       if (!peer) throw new ApiError(404, 'user_not_found');
       c = await t.one('INSERT INTO conversations (user_a, user_b) VALUES ($1,$2) ON CONFLICT DO NOTHING RETURNING id', [a, b]);
       if (!c) return { id: (await t.one('SELECT id FROM conversations WHERE user_a = $1 AND user_b = $2', [a, b])).id as string, created: false };
@@ -107,6 +111,8 @@ export class Messages {
         await t.rows(`INSERT INTO message_reactions (message_id, user_id, reaction_message_id) VALUES ($1,$2,$3)
                       ON CONFLICT (message_id, user_id) DO UPDATE SET reaction_message_id = EXCLUDED.reaction_message_id`, [m.targetId, p.userId, m.id]);
 
+      if (m.kind === 'message') await t.rows('UPDATE conversation_members SET hidden = false WHERE conversation_id = $1 AND hidden', [conv.id]);
+
       const live = await t.rows(`${envelopeSql} WHERE e.message_id = $1`, [m.id]);
       const peerDevices = devices.filter((d) => d.user_id === conv.peerId).map((d) => d.id as string);
       t.after.push(() => {
@@ -136,10 +142,10 @@ export class Messages {
     await this.db.tx(async (t) => {
       const conv = await this.conversation(t, conversationId, p.userId);
       const upTo = Math.min(upToSeq, conv.lastSeq);
-      const before = await t.one('SELECT last_read_seq FROM conversation_members WHERE conversation_id = $1 AND user_id = $2 FOR UPDATE', [conv.id, p.userId]);
-      if (before.last_read_seq >= upTo) return;
-      await t.rows('UPDATE conversation_members SET last_read_seq = $3 WHERE conversation_id = $1 AND user_id = $2', [conv.id, p.userId, upTo]);
-      t.addEvent(p.userId, 'conversation_update', { conversationId: conv.id, change: 'read', lastReadSeq: upTo });
+      const before = await t.one('SELECT last_read_seq, marked_unread FROM conversation_members WHERE conversation_id = $1 AND user_id = $2 FOR UPDATE', [conv.id, p.userId]);
+      if (before.last_read_seq >= upTo && !before.marked_unread) return;
+      await t.rows('UPDATE conversation_members SET last_read_seq = greatest(last_read_seq, $3), marked_unread = false WHERE conversation_id = $1 AND user_id = $2', [conv.id, p.userId, upTo]);
+      t.addEvent(p.userId, 'conversation_update', { conversationId: conv.id, change: 'read', lastReadSeq: Math.max(upTo, before.last_read_seq) });
       const s = await t.one('SELECT bool_and(read_receipts) AS on FROM user_settings WHERE user_id IN ($1,$2)', [p.userId, conv.peerId]);
       if (!s.on) return; // privacy: nothing is recorded or sent
       const n = await t.rows(
@@ -170,7 +176,7 @@ export class Messages {
   async list(p: Principal) {
     return this.db.rows(
       `SELECT c.id, c.last_seq AS "lastSeq", me.last_read_seq AS "lastReadSeq", me.cleared_seq AS "clearedSeq", me.pinned_at AS "pinnedAt", me.archived,
-         me.muted_until AS "mutedUntil", u.id AS "peerId", u.display_name AS "peerName", u.status = 'deleted' AS "peerDeleted",
+         me.muted_until AS "mutedUntil", me.marked_unread AS "markedUnread", me.hidden, u.id AS "peerId", u.display_name AS "peerName", u.status = 'deleted' AS "peerDeleted",
          CASE WHEN ${MAY_SEE('s.profile_visible', '$1::uuid')} THEN u.avatar_file END AS avatar,
          EXISTS (SELECT 1 FROM blocked_users b WHERE b.blocker_id = $1 AND b.blocked_id = u.id) AS blocked,
          (SELECT max(m.created_at) FROM messages m WHERE m.conversation_id = c.id AND m.seq = c.last_seq) AS "lastMessageAt",
@@ -179,6 +185,15 @@ export class Messages {
        FROM conversation_members me JOIN conversations c ON c.id = me.conversation_id
        JOIN users u ON u.id = CASE WHEN c.user_a = $1 THEN c.user_b ELSE c.user_a END LEFT JOIN user_settings s ON s.user_id = u.id
        WHERE me.user_id = $1 ORDER BY me.pinned_at DESC NULLS LAST, "lastMessageAt" DESC NULLS LAST`, [p.userId]);
+  }
+
+  /** When my message arrived and was read. Read times exist only while both people allow read receipts. */
+  async info(p: Principal, id: string) {
+    const r = await this.db.one(
+      `SELECT m.created_at AS "sentAt", r.delivered_at AS "deliveredAt", r.read_at AS "readAt" FROM messages m LEFT JOIN message_receipts r ON r.message_id = m.id
+       WHERE m.id = $1 AND m.sender_id = $2 AND m.kind = 'message'`, [id, p.userId]);
+    if (!r) throw new ApiError(404, 'message_not_found');
+    return r;
   }
 
   /** Metadata history. The readable text lives only in the phone's own database. */
@@ -192,7 +207,7 @@ export class Messages {
        ORDER BY m.seq DESC LIMIT $4`, [conversationId, beforeSeq, p.userId, limit]);
   }
 
-  async updateMember(p: Principal, conversationId: string, c: { pinned?: boolean; archived?: boolean; mutedUntil?: Date | null; clear?: boolean }) {
+  async updateMember(p: Principal, conversationId: string, c: { pinned?: boolean; archived?: boolean; mutedUntil?: Date | null; clear?: boolean; unread?: boolean; remove?: boolean }) {
     await this.db.tx(async (t) => {
       const conv = await this.conversation(t, conversationId, p.userId);
       const r = await t.one(
@@ -200,10 +215,11 @@ export class Messages {
            pinned_at = CASE WHEN $3::boolean IS NULL THEN pinned_at WHEN $3 THEN coalesce(pinned_at, now()) END,
            archived = coalesce($4, archived),
            muted_until = CASE WHEN $5 THEN $6 ELSE muted_until END,
-           cleared_seq = CASE WHEN $7 THEN $8 ELSE cleared_seq END
+           cleared_seq = CASE WHEN $7 THEN $8 ELSE cleared_seq END,
+           marked_unread = coalesce($9, marked_unread), hidden = hidden OR $10
          WHERE conversation_id = $1 AND user_id = $2
-         RETURNING pinned_at AS "pinnedAt", archived, muted_until AS "mutedUntil", cleared_seq AS "clearedSeq"`,
-        [conv.id, p.userId, c.pinned ?? null, c.archived ?? null, c.mutedUntil !== undefined, c.mutedUntil ?? null, !!c.clear, conv.lastSeq]);
+         RETURNING pinned_at AS "pinnedAt", archived, muted_until AS "mutedUntil", cleared_seq AS "clearedSeq", marked_unread AS "markedUnread", hidden`,
+        [conv.id, p.userId, c.remove ? false : c.pinned ?? null, c.remove ? false : c.archived ?? null, c.mutedUntil !== undefined, c.mutedUntil ?? null, !!(c.clear || c.remove), conv.lastSeq, c.remove ? false : c.unread ?? null, !!c.remove]);
       t.addEvent(p.userId, 'conversation_update', { conversationId: conv.id, change: 'settings', ...r });
     });
   }

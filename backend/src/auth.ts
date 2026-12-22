@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import type { Config } from './config.js';
 import type { Db, Tx } from './db.js';
-import { ApiError, assertStrongPin, hashSecret, newToken, normalizeCode, normalizePhone, sameBytes, sha256, verifySecret } from './util.js';
+import { ApiError, assertStrongPin, hashSecret, isPassword, newToken, normalizeCode, normalizePhone, sameBytes, sha256, verifySecret } from './util.js';
 
 export const b64 = (max: number, min = 1) =>
   z.string().max(Math.ceil((max * 4) / 3) + 4).regex(/^[A-Za-z0-9+/]+={0,2}$/).transform((s) => Buffer.from(s, 'base64'))
@@ -22,6 +22,7 @@ export const activateSchema = z.object({
 export const loginSchema = z.object({
   phone: z.string().max(24), pin: z.string().max(64), deviceId: z.uuid(), deviceSecret: z.string().max(100),
 });
+export const newPhoneSchema = z.object({ phone: z.string().max(24), password: z.string().max(64), device: deviceSchema });
 
 export type Principal = { userId: string; deviceId: string; sessionId: string; accessExpiresAt: Date };
 
@@ -75,25 +76,68 @@ export class Auth {
 
       await t.rows('UPDATE activation_codes SET used_at = now() WHERE id = $1', [row.code_id]);
       if (row.purpose !== 'new_device') {
-        await t.rows('UPDATE users SET pin_hash = $2, failed_logins = 0, locked_until = NULL WHERE id = $1', [row.id, newPinHash]);
+        await t.rows('UPDATE users SET pin_hash = $2, password_login = $3, failed_logins = 0, locked_until = NULL WHERE id = $1', [row.id, newPinHash, isPassword(input.pin)]);
         await this.revokeDevices(t, row.id); // recovery = the old phone is no longer trusted
       } else {
         const n = await t.one('SELECT count(*)::int AS n FROM devices WHERE user_id = $1 AND revoked_at IS NULL', [row.id]);
         if (n.n >= this.cfg.MAX_DEVICES) throw new ApiError(409, 'device_limit');
       }
-      await t.rows(`UPDATE users SET status = 'active', next_device_number = next_device_number + 1 WHERE id = $1`, [row.id]);
-      const secret = newToken();
-      const d = await t.one(
-        'INSERT INTO devices (user_id, device_number, suite, name, secret_hash) VALUES ($1,$2,$3,$4,$5) RETURNING id',
-        [row.id, row.next_device_number, input.device.suite, input.device.name, sha256(secret)]);
-      await t.rows('INSERT INTO encryption_identity_keys (device_id, data) VALUES ($1,$2)', [d.id, input.device.identity]);
-      await storeKeys(t, d.id, input.device.keys);
-      await announceDevices(t, row.id);
-      await audit(t, `user:${row.id}`, `account.${row.purpose}`, d.id);
-      return { userId: row.id as string, deviceId: d.id as string, deviceNumber: row.next_device_number as number, deviceSecret: secret, ...(await this.openSession(t, d.id)) };
+      await t.rows('DELETE FROM code_requests WHERE phone = $1', [phone]);
+      return this.addDevice(t, row, input.device, `account.${row.purpose}`);
     });
     if (!res) throw new ApiError(401, 'invalid_activation');
     return res;
+  }
+
+  private async addDevice(t: Tx, u: any, device: z.infer<typeof deviceSchema>, why: string) {
+    await t.rows(`UPDATE users SET status = 'active', next_device_number = next_device_number + 1 WHERE id = $1`, [u.id]);
+    const secret = newToken();
+    const d = await t.one(
+      'INSERT INTO devices (user_id, device_number, suite, name, secret_hash) VALUES ($1,$2,$3,$4,$5) RETURNING id',
+      [u.id, u.next_device_number, device.suite, device.name, sha256(secret)]);
+    await t.rows('INSERT INTO encryption_identity_keys (device_id, data) VALUES ($1,$2)', [d.id, device.identity]);
+    await storeKeys(t, d.id, device.keys);
+    await announceDevices(t, u.id);
+    await audit(t, `user:${u.id}`, why, d.id);
+    return { userId: u.id as string, deviceId: d.id as string, deviceNumber: u.next_device_number as number, deviceSecret: secret, ...(await this.openSession(t, d.id)) };
+  }
+
+  /**
+   * Existing account on a new phone, with number and password. The caller limits tries per number, the same for numbers without an account.
+   * The account's other limits (failed_logins) are not touched, so a stranger cannot lock the owner out of a phone that is already signed in.
+   */
+  async loginNewPhone(input: z.infer<typeof newPhoneSchema>) {
+    const phone = normalizePhone(input.phone);
+    const seen = await this.db.one(`SELECT id, pin_hash FROM users WHERE phone = $1 AND status = 'active'`, [phone]);
+    if (!(await verifySecret(seen?.pin_hash, input.password))) throw new ApiError(401, 'invalid_login');
+    return this.db.tx(async (t) => {
+      const u = await t.one(`SELECT id, pin_hash, password_login, next_device_number FROM users WHERE id = $1 AND status = 'active' FOR UPDATE`, [seen!.id]);
+      if (!u || u.pin_hash !== seen!.pin_hash) throw new ApiError(401, 'invalid_login'); // changed in the meantime
+      if (!u.password_login) throw new ApiError(403, 'code_needed'); // the PIN was right, but a PIN alone is too weak for this
+      if (u.next_device_number > 127) throw new ApiError(409, 'device_numbers_exhausted');
+      const old = await t.rows('SELECT id FROM devices WHERE user_id = $1 AND revoked_at IS NULL ORDER BY last_active_at DESC OFFSET $2', [u.id, this.cfg.MAX_DEVICES - 1]);
+      for (const d of old) await this.revokeDevices(t, u.id, d.id); // the phone unused for longest makes room
+      return this.addDevice(t, u, input.device, 'account.password_login');
+    });
+  }
+
+  /** Tells apart valid, expired and wrong. The code has 60 random bits, so this helps nobody to guess one. */
+  async checkCode(phoneInput: string, code: string) {
+    const r = await this.db.one(
+      `SELECT a.expires_at > now() AS live FROM activation_codes a JOIN users u ON u.id = a.user_id
+       WHERE u.phone = $1 AND a.code_hash = $2 AND a.used_at IS NULL AND u.status IN ('pending','active')`, [normalizePhone(phoneInput), sha256(normalizeCode(code))]);
+    return { status: r ? (r.live ? 'valid' : 'expired') : 'invalid' };
+  }
+
+  /** The answer is always the same, whether or not the number has an account. */
+  async requestCode(phoneInput: string, name: string) {
+    const phone = normalizePhone(phoneInput);
+    await this.db.tx(async (t) => {
+      const n = await t.one('SELECT count(*)::int AS n FROM code_requests');
+      if (n.n >= 500) return;
+      await t.rows('INSERT INTO code_requests (phone, name) VALUES ($1,$2) ON CONFLICT (phone) DO UPDATE SET name = EXCLUDED.name, created_at = now()', [phone, name]);
+      for (const u of await t.rows(`SELECT id FROM users WHERE can_invite AND status = 'active'`)) t.addEvent(u.id, 'code_requested', {});
+    });
   }
 
   /** PIN alone is never enough: the phone must also hold the device secret it received at activation. */
@@ -177,7 +221,7 @@ export class Auth {
     await this.checkPin(p.userId, oldPin);
     const h = await hashSecret(newPin);
     await this.db.tx(async (t) => {
-      await t.rows('UPDATE users SET pin_hash = $2 WHERE id = $1', [p.userId, h]);
+      await t.rows('UPDATE users SET pin_hash = $2, password_login = $3 WHERE id = $1', [p.userId, h, isPassword(newPin)]);
       // Every other phone has to log in again with the new PIN.
       const others = await t.rows(
         `UPDATE authentication_sessions s SET revoked_at = now() FROM devices d
