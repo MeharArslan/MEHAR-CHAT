@@ -146,6 +146,7 @@ jobs:
       - run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL # room for the emulator's disk
           sudo apt-get update && sudo apt-get install -y imagemagick postgresql
           cd backend && npm ci && npm run build
       - uses: reactivecircus/android-emulator-runner@v2
@@ -155,6 +156,6 @@ jobs:
           target: ${{ matrix.api == 36 && 'google_apis' || 'default' }}
           profile: pixel_5
           ram-size: 3072M
-          disk-size: 6000M
+          disk-size: 7000M
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           script: E2E_API=${{ matrix.api }} E2E_PART=${{ matrix.part }} bash backend/test/with-postgres.sh bash android/e2e.sh
