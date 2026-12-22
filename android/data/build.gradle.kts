@@ -4,6 +4,7 @@ plugins {
     alias(libs.plugins.android.library)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.ksp)
+    alias(libs.plugins.room)
 }
 
 android {
@@ -15,7 +16,7 @@ android {
     sourceSets["main"].jniLibs.srcDir("../olm/jniLibs")
 }
 kotlin { compilerOptions { jvmTarget.set(JvmTarget.JVM_17) } }
-ksp { arg("room.schemaLocation", "$projectDir/schemas") }
+room { schemaDirectory("$projectDir/schemas") }
 
 dependencies {
     api(project(":core"))
