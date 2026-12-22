@@ -23,6 +23,8 @@ chmod +x /usr/local/bin/certbot
 
 echo "### wrong DNS changes nothing"
 ! MC_IP=9.9.9.9 bash -s < "$DEPLOY" || exit 1; [ ! -e /opt/mehar-chat ] && ! id mehar-chat
+echo "### stops when npm fails, and a second try is allowed"
+printf '#!/bin/sh\nexit 1\n' > /srv/npm; chmod +x /srv/npm; mkdir -p /srv/bad && mv /srv/npm /srv/bad/npm; ! PATH=/srv/bad:$PATH bash -s < "$DEPLOY" || exit 1; [ ! -f /etc/mehar-chat/env ]
 echo "### a failure in the middle puts nginx back"
 touch /srv/certbot-fails; ! bash -s < "$DEPLOY" || exit 1; [ ! -e /etc/nginx/sites-enabled/zz-mehar-chat ]; curl -sf https://meharbackup.duckdns.org/ | grep backup; rm /srv/certbot-fails
 echo "### install (continues after the failed try)"

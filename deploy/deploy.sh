@@ -41,11 +41,11 @@ main() {
   NODE=$(readlink -f "$(command -v node)"); NPM=$(command -v npm)
   [ "$(node -p 'process.versions.node.split(".")[0]')" -ge 20 ] || die "Node 20 or newer is needed"
   case $NODE in /root/*) die "Node is installed inside /root ($NODE); the service user cannot use it";; esac
-  FIRST=1; [ -f $CONF/env ] && FIRST=0
+  FIRST=1; [ -f $CONF/.ours ] && FIRST=0 # an earlier run of this script, finished or not
   if [ $FIRST = 1 ]; then
     for p in $PORT $ADMIN_PORT; do [ -z "$(ss -tlnH "sport = :$p")" ] || die "port $p is already used"; done
-    [ -z "$(pg -c "select 1 from pg_database where datname='mehar_chat' union select 1 from pg_roles where rolname='mehar_chat'")" ] || die "a mehar_chat database or role already exists, but its settings file is missing"
-    [ ! -e $APP ] || die "$APP already exists"
+    [ -z "$(pg -c "select 1 from pg_database where datname='mehar_chat' union select 1 from pg_roles where rolname='mehar_chat'")" ] || die "a mehar_chat database or role already exists, and this script did not make it"
+    for d in $APP $CONF $DATA; do [ ! -e $d ] || die "$d already exists"; done
   fi
   GOT=$(getent ahostsv4 "$DOMAIN" | awk 'NR==1{print $1}' || true)
   [ "$GOT" = "$IP" ] || die "$DOMAIN points to '${GOT:-nothing}', not to $IP. Fix it on duckdns.org first."
@@ -55,7 +55,7 @@ main() {
 
   STAGE=files; say "User, folders and program files"
   id $U >/dev/null 2>&1 || useradd --system --home-dir $DATA --shell /usr/sbin/nologin $U
-  install -d -m 755 $APP $APP/releases; install -d -m 750 -o root -g $U $CONF; install -d -m 700 -o $U -g $U $DATA $BK
+  install -d -m 755 $APP $APP/releases; install -d -m 750 -o root -g $U $CONF; install -d -m 700 -o $U -g $U $DATA $BK; touch $CONF/.ours
   [ -L $APP/current ] && OLD_RELEASE=$(readlink -f $APP/current)
   REL=$APP/releases/$VERSION-$(date -u +%Y%m%d%H%M%S); install -d -m 755 -o $U -g $U "$REL"
   payload | base64 -d | tar -xz --no-same-owner -C "$REL"; chown -R $U:$U "$REL"
@@ -64,12 +64,9 @@ main() {
   chown -R root:root "$REL"
 
   STAGE=database; say "Database"
-  if [ $FIRST = 1 ]; then
+  if [ ! -f $CONF/env ]; then
     PW=$(openssl rand -hex 24)
-    printf "create role mehar_chat login password '%s' connection limit 30;\n" "$PW" > "$TMP/role.sql"; chown postgres "$TMP/role.sql"; chmod 600 "$TMP/role.sql"
-    pg -f "$TMP/role.sql"; rm "$TMP/role.sql"
-    pg -c "create database mehar_chat owner mehar_chat"; pg -c "revoke all on database mehar_chat from public"
-    (umask 027; cat > $CONF/env <<EOF
+    (umask 027; cat > $CONF/env.new <<EOF
 DATABASE_URL=postgres://mehar_chat:$PW@127.0.0.1:5432/mehar_chat
 DATA_DIR=$DATA
 BACKUP_DIR=$BK
@@ -81,8 +78,16 @@ MAX_STORAGE_GB=10
 FILE_RETENTION_DAYS=30
 NODE_ENV=production
 EOF
-    chgrp $U $CONF/env); unset PW
-  elif [ -n "$OLD_RELEASE" ]; then run_as "$OLD_RELEASE/deploy/backup.sh" > /dev/null; echo "Backup made before the update."; fi
+    chgrp $U $CONF/env.new; mv $CONF/env.new $CONF/env); unset PW
+  fi
+  if [ -z "$(pg -c "select 1 from pg_roles where rolname='mehar_chat'")" ]; then
+    PW=$(sed -n 's#^DATABASE_URL=postgres://mehar_chat:\([0-9a-f]*\)@.*#\1#p' $CONF/env)
+    printf "create role mehar_chat login password '%s' connection limit 30;\n" "$PW" | (cd / && runuser -u postgres -- psql -XAtq -v ON_ERROR_STOP=1); unset PW
+  fi
+  if [ -z "$(pg -c "select 1 from pg_database where datname='mehar_chat'")" ]; then
+    pg -c "create database mehar_chat owner mehar_chat"; pg -c "revoke all on database mehar_chat from public"
+  fi
+  if [ -n "$OLD_RELEASE" ]; then run_as "$OLD_RELEASE/deploy/backup.sh" > /dev/null; echo "Backup made before the update."; fi
   run_as "$NODE" "$REL/dist/cli.js" migrate
   ln -sfn "$REL" $APP/current
 
@@ -201,7 +206,7 @@ EOF
   ln -sfn $SITE $LINK; nginx -t 2>"$TMP/n" || { cat "$TMP/n"; false; }; systemctl reload nginx; sleep 1
   curl -sf -m 15 --retry 3 "https://$DOMAIN/health"; echo " <- https://$DOMAIN/health"
   [ "$(curl -s -o /dev/null -m 15 -w '%{http_code}' "https://$DOMAIN/v1/me")" = 401 ]
-  [ "$(curl -s -o /dev/null -m 15 -w '%{http_code}' "https://$DOMAIN/admin/users")" = 401 ]
+  [ "$(curl -s -o /dev/null -m 15 -w '%{http_code}' "https://$DOMAIN/admin/users")" = 404 ] # admin is not on the public address
   [ "$(curl -s -m 15 "https://$DOMAIN/socket.io/?EIO=4&transport=polling" | cut -c1-6)" = '0{"sid' ]
   # Everything works from here on, so a problem below must not take the server down.
   STAGE=check; NGINX_CHANGED=0
