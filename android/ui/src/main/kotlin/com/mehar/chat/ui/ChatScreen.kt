@@ -126,7 +126,7 @@ fun ChatScreen(rt: ChatRuntime, chatId: String, me: String, back: () -> Unit) {
     if (verify && c != null) VerifySheet(rt, chatId, c.name) { verify = false }
     picked?.let { m ->
         val done = { picked = null }
-        ModalBottomSheet(done) {
+        ModalBottomSheet(done, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
             if (!m.deleted && m.seq != null) Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), Arrangement.SpaceEvenly) {
                 for (e in listOf("👍", "❤️", "😂", "😮", "😢", "🙏")) TextButton({ done(); scope.launch { rt.react(m.id, if (m.reactions[me] == e) "" else e) } }) { Text(e, style = MaterialTheme.typography.headlineSmall) }
             }
@@ -153,7 +153,7 @@ fun ChatScreen(rt: ChatRuntime, chatId: String, me: String, back: () -> Unit) {
 private fun VerifySheet(rt: ChatRuntime, chatId: String, name: String, close: () -> Unit) {
     var keys by remember { mutableStateOf<Fingerprints?>(null) }; var problem by remember { mutableStateOf<String?>(null) }; var round by remember { mutableIntStateOf(0) }; val scope = rememberCoroutineScope()
     LaunchedEffect(round) { try { keys = rt.fingerprints(chatId) } catch (e: IOException) { problem = "No internet. Try again." } catch (e: ApiException) { problem = "$name's keys are not available." } catch (e: UntrustedKey) { problem = "The server returned a key that does not check out. Do not send anything private." } }
-    ModalBottomSheet(close) {
+    ModalBottomSheet(close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).navigationBarsPadding().padding(bottom = 16.dp)) {
             Text("Verify $name", style = MaterialTheme.typography.titleLarge); Spacer(Modifier.height(8.dp))
             Text("Open this screen on both phones. Your key here must match what $name sees for you, and the other way round.", color = MaterialTheme.colorScheme.onSurfaceVariant)

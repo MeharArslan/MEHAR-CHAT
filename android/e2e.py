@@ -75,7 +75,7 @@ end = time.time() + 90
 while time.time() < end and find('Waiting', True): time.sleep(2)
 assert not find('Waiting', True), 'offline message was never sent'; ok('sent after restart and reconnection')
 start(B); wait('SECRET4', 40); ok('and received once: ' + str(sum('SECRET4' in t for t, *_ in nodes())))
-start(A); tap(wait('Bilal')); wait('Verify Bilal'); shot('verify'); mine = [t for t in words() if re.fullmatch(r'([0-9A-F]{4} ){15}[0-9A-F]{4}', t)]; back()
+start(A); tap(wait('Bilal')); wait('Verify Bilal'); time.sleep(2); shot('verify'); mine = [t for t in words() if re.fullmatch(r'([0-9A-F]{4} ){15}[0-9A-F]{4}', t)]; back()
 assert len(mine) == 2, mine; ok('verification screen shows both keys')
 adb('cmd', 'uimode', 'night', 'yes'); time.sleep(2); shot('dark'); adb('cmd', 'uimode', 'night', 'no')
 dump = sh('pg_dump', '--inserts', os.environ['DATABASE_URL']); assert 'SECRET' not in dump and not any(f'SECRET{i}'.encode().hex() in dump for i in range(1, 5)); ok('server database holds no message text')

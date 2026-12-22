@@ -16,11 +16,15 @@ private val darkChat = ChatColors(Color(0xFF0E4D3A), Color(0xFF1F2A26), Color(0x
 private val light = lightColorScheme(
     primary = Color(0xFF0B7A5B), onPrimary = Color.White, primaryContainer = Color(0xFFCDEFE0), onPrimaryContainer = Color(0xFF00382A),
     secondaryContainer = Color(0xFFDCEFE6), onSecondaryContainer = Color(0xFF10352A), background = Color.White, surface = Color.White, surfaceContainer = Color(0xFFF4F8F5), surfaceContainerHigh = Color(0xFFECF2EE),
+    surfaceContainerHighest = Color(0xFFE3ECE6), surfaceContainerLow = Color(0xFFF8FBF9), surfaceContainerLowest = Color.White, surfaceVariant = Color(0xFFE3ECE6), surfaceTint = Color(0xFF0B7A5B),
+    secondary = Color(0xFF3F6656), tertiary = Color(0xFF1E6F8C), tertiaryContainer = Color(0xFFCFE8F2), outline = Color(0xFF7A8C83),
     onSurface = Color(0xFF14201B), onSurfaceVariant = Color(0xFF55665E), outlineVariant = Color(0xFFDDE6E0),
 )
 private val dark = darkColorScheme(
     primary = Color(0xFF5FD3A8), onPrimary = Color(0xFF00382A), primaryContainer = Color(0xFF0B5A44), onPrimaryContainer = Color(0xFFCDEFE0),
     secondaryContainer = Color(0xFF20382F), onSecondaryContainer = Color(0xFFCDE6DA), background = Color(0xFF0F1714), surface = Color(0xFF0F1714), surfaceContainer = Color(0xFF16211D), surfaceContainerHigh = Color(0xFF1D2925),
+    surfaceContainerHighest = Color(0xFF26342F), surfaceContainerLow = Color(0xFF131D19), surfaceContainerLowest = Color(0xFF0B120F), surfaceVariant = Color(0xFF26342F), surfaceTint = Color(0xFF5FD3A8),
+    secondary = Color(0xFFA9CDBD), tertiary = Color(0xFF8CCBE3), tertiaryContainer = Color(0xFF0F4B60), outline = Color(0xFF6F8078),
     onSurface = Color(0xFFE4EBE7), onSurfaceVariant = Color(0xFFA3B3AB), outlineVariant = Color(0xFF26332E),
 )
 
