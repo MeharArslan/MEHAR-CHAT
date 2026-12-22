@@ -40,6 +40,13 @@ object FileCipher {
         }
         return true
     }
+    /** Decrypts [n] bytes in place that start at [position] of the file. The file's hash was checked when it was downloaded. */
+    fun openPart(s: FileSecret, position: Long, buf: ByteArray, offset: Int, n: Int) {
+        val iv = java.math.BigInteger(1, s.iv).add(java.math.BigInteger.valueOf(position / 16)).toByteArray().let { b -> ByteArray(16).also { o -> val k = minOf(16, b.size); System.arraycopy(b, b.size - k, o, 16 - k, k) } }
+        val c = Cipher.getInstance("AES/CTR/NoPadding").apply { init(Cipher.DECRYPT_MODE, SecretKeySpec(s.key, "AES"), IvParameterSpec(iv)) }
+        val skip = (position % 16).toInt(); if (skip > 0) c.update(ByteArray(skip))
+        val out = c.doFinal(buf, offset, n); System.arraycopy(out, out.size - n, buf, offset, n)
+    }
     private fun run(mode: Int, key: ByteArray, iv: ByteArray, from: InputStream, out: (ByteArray) -> Unit) {
         val c = Cipher.getInstance("AES/CTR/NoPadding").apply { init(mode, SecretKeySpec(key, "AES"), IvParameterSpec(iv)) }; val buf = ByteArray(64 * 1024)
         while (true) { val n = from.read(buf); if (n < 0) break; c.update(buf, 0, n)?.takeIf { it.isNotEmpty() }?.let(out) }

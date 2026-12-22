@@ -1,89 +1,125 @@
 package com.mehar.chat.ui
 
+import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.paging.LoadState
-import androidx.paging.compose.LazyPagingItems
 import androidx.paging.compose.collectAsLazyPagingItems
-import androidx.paging.compose.itemKey
 import com.mehar.chat.core.*
 import com.mehar.chat.data.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.IOException
 
-@OptIn(ExperimentalMaterial3Api::class)
+private class Unread(val after: Long, val count: Int)
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ChatScreen(rt: ChatRuntime, chatId: String, me: String, back: () -> Unit) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberSafeScope(rt); val context = LocalContext.current
     val chat by remember(chatId) { rt.chat(chatId) }.collectAsStateWithLifecycle(null)
-    val rows = remember(chatId) { rt.messages(chatId) }.collectAsLazyPagingItems()
+    /** Set while looking at an old message; null = the newest are at the bottom. */
+    var startAt by remember(chatId) { mutableStateOf<Long?>(null) }
+    val rows = remember(chatId, startAt) { rt.messages(chatId, startAt) }.collectAsLazyPagingItems()
     val online by rt.online.collectAsStateWithLifecycle(); val typing by rt.typing.collectAsStateWithLifecycle()
     val list = rememberLazyListState(); val snack = remember { SnackbarHostState() }; val clip = LocalClipboardManager.current
     var verify by remember { mutableStateOf(false) }; var info by remember { mutableStateOf(false) }
     val connection by rt.connections.collectAsStateWithLifecycle(); var peer by remember(chatId) { mutableStateOf<Profile?>(null) }
-    var picked by remember { mutableStateOf<Message?>(null) }
-    var reply by remember { mutableStateOf<Message?>(null) }; var editing by remember { mutableStateOf<Message?>(null) }
-    var text by remember(chatId) { mutableStateOf<String?>(null) }
-    val c = chat
+    var picked by remember { mutableStateOf<Message?>(null) }; var marked by remember { mutableStateOf<List<Message>>(emptyList()) }; var react by remember { mutableStateOf<Message?>(null) }; var who by remember { mutableStateOf<String?>(null) }
+    var reply by remember { mutableStateOf<Message?>(null) }; var editing by remember { mutableStateOf<Message?>(null) }; var delete by remember { mutableStateOf<List<Message>>(emptyList()) }; var forward by remember { mutableStateOf<List<String>>(emptyList()) }; var about by remember { mutableStateOf<Message?>(null) }
+    var text by remember(chatId) { mutableStateOf<TextFieldValue?>(null) }; var flash by remember { mutableStateOf<String?>(null) }; var target by remember { mutableStateOf<String?>(null) }
+    var attach by remember { mutableStateOf(false) }; var preview by remember { mutableStateOf<List<Picked>>(emptyList()) }; var place by remember { mutableStateOf(false) }; var viewer by remember { mutableStateOf<Pair<Message, FileRef>?>(null) }; var photo by remember { mutableStateOf(false) }
+    var unread by remember(chatId) { mutableStateOf<Unread?>(null) }; var shown by remember(chatId) { mutableStateOf(false) }; var front by remember { mutableStateOf(false) }
+    val c = chat; val name = c?.name.orEmpty()
+    fun say(t: String) { scope.launch { snack.showSnackbar(t) } }
+    fun act(run: suspend () -> Unit) { scope.launch { attempt(run)?.let { snack.showSnackbar(it) } } }
 
     // Loaded again on each connection and when the person goes offline, for "last seen".
-    LaunchedEffect(c?.peerId, connection, c?.peerId in online) { if (c != null && connection > 0) try { peer = rt.profile(c.peerId) } catch (_: IOException) {} catch (_: ApiException) { peer = null } catch (_: SignedOut) {} }
-    LaunchedEffect(c?.id) { if (c != null && text == null) text = c.draft }
-    LaunchedEffect(text) { val t = text ?: return@LaunchedEffect; if (editing == null) { delay(400); rt.saveDraft(chatId, t) } }
-    LifecycleResumeEffect(chatId) { rt.openChatId = chatId; onPauseOrDispose { rt.openChatId = null } }
-    LaunchedEffect(c?.lastSeq, c?.unread) { if (c != null && rt.openChatId == chatId) rt.markRead(chatId) }
+    LaunchedEffect(c?.peerId, connection, c?.peerId in online) { if (c != null && connection > 0) attempt { peer = rt.profile(c.peerId) } }
+    LaunchedEffect(c?.id) { if (c != null && text == null) text = TextFieldValue(c.draft, TextRange(c.draft.length)); if (c != null && !shown) { shown = true; if (c.unread > 0) unread = Unread(c.lastReadSeq, c.unread) } }
+    LaunchedEffect(text?.text) { val t = text ?: return@LaunchedEffect; if (editing == null) { delay(400); rt.saveDraft(chatId, t.text) } }
+    // Read = this chat is in front of the person. Also runs on return to the app, when nothing new has arrived.
+    LifecycleResumeEffect(chatId) { rt.openChatId = chatId; front = true; onPauseOrDispose { rt.openChatId = null; front = false } }
+    LaunchedEffect(front, c?.lastSeq, c?.unread, c?.markedUnread, connection) { if (front && c != null) rt.markRead(chatId) }
     // Follow new messages only when already at the bottom, or when the new one is mine.
     val newest = if (rows.itemCount > 0) rows.peek(0) else null
-    LaunchedEffect(newest?.id) { if (newest != null && (list.firstVisibleItemIndex <= 2 || newest.mine && newest.seq == null)) list.animateScrollToItem(0) }
+    LaunchedEffect(newest?.id) { if (startAt == null && newest != null && (list.firstVisibleItemIndex <= 2 || newest.mine && newest.seq == null)) list.animateScrollToItem(0) }
+    // Jump to a quoted message, wherever it is among thousands.
+    LaunchedEffect(target, rows.itemCount) {
+        val t = target ?: return@LaunchedEffect; val i = rows.itemSnapshotList.items.indexOfFirst { it.id == t }
+        if (i >= 0) { target = null; list.scrollToItem(maxOf(0, i - 2)); flash = t; delay(1200); flash = null }
+    }
+    fun jump(id: String) { scope.launch { if (rows.itemSnapshotList.items.any { it.id == id }) target = id else { val k = rt.startFor(chatId, id); if (k == null) snack.showSnackbar("The original message is not on this phone.") else { target = id; startAt = k } } } }
     // Typing: start once, stop after three quiet seconds.
     var typed by remember { mutableStateOf(false) }
-    LaunchedEffect(text) { if (typed && !text.isNullOrEmpty()) { rt.typing(chatId, true); delay(3_000) }; if (typed) { rt.typing(chatId, false); typed = false } }
-    BackHandler(onBack = back)
+    LaunchedEffect(text?.text) { if (typed && !text?.text.isNullOrEmpty()) { rt.typing(chatId, true); delay(3_000) }; if (typed) { rt.typing(chatId, false); typed = false } }
+    BackHandler { if (marked.isNotEmpty()) marked = emptyList() else back() }
+
+    fun choose(uris: List<Uri>) { if (uris.isNotEmpty()) act { preview = uris.take(10).map { rt.media.look(it) } } }
+    val gallery = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(10)) { choose(it) }
+    val documents = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { choose(it) }
+    var shot by rememberSaveable { mutableStateOf<String?>(null) }
+    val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok -> shot?.let { if (ok) choose(listOf(Uri.parse(it))) }; shot = null }
+    fun leaveFor(run: () -> Unit) { attach = false; rt.appLock.expectReturn = true; try { run() } catch (_: android.content.ActivityNotFoundException) { say("No app on this phone can do this.") } }
+
+    // Full-screen pages lie over the chat, which stays where it was.
+    if (preview.isNotEmpty()) { SendPreview(rt, preview, name, { preview = emptyList() }) { files, caption -> val r = reply?.id; reply = null; preview = emptyList(); startAt = null; act { files.forEachIndexed { i, f -> rt.send(chatId, if (i == 0) caption else "", if (i == 0) r else null, listOf(f)) } } }; return }
+    if (place) { PlacePicker(rt, { place = false }) { p -> place = false; startAt = null; val r = reply?.id; reply = null; act { rt.send(chatId, "", r, place = p) } }; return }
+    viewer?.let { (m, f) -> MediaViewer(rt, m, f) { viewer = null }; return }
+    if (photo && c?.avatar != null) { PhotoViewer(rt, name, c.peerId, c.avatar!!) { photo = false }; return }
+    if (forward.isNotEmpty()) { ForwardScreen(rt, forward, { forward = emptyList() }) { n -> forward = emptyList(); marked = emptyList(); say(if (n == 1) "Forwarded" else "Forwarded to $n chats") }; return }
 
     Scaffold(
-        containerColor = LocalChatColors.current.canvas,
-        contentWindowInsets = WindowInsets(0),
-        snackbarHost = { SnackbarHost(snack) },
+        containerColor = LocalChatColors.current.canvas, contentWindowInsets = WindowInsets(0), snackbarHost = { SnackbarHost(snack) },
         topBar = {
-            TopAppBar(
+            if (marked.isNotEmpty()) TopAppBar({ Text("${marked.size}") }, navigationIcon = { IconButton({ marked = emptyList() }) { Icon(Icons.Filled.Close, "Cancel selection") } }, actions = {
+                if (marked.any { it.text.isNotEmpty() }) TextButton({ clip.setText(AnnotatedString(marked.sortedBy { it.sortKey }.joinToString("\n") { it.text })); marked = emptyList(); say("Copied") }) { Text("Copy") }
+                if (marked.none { it.deleted || it.unreadable || it.files.any { f -> f.local } }) IconButton({ forward = marked.sortedBy { it.sortKey }.map { it.id } }) { Icon(MIcons.Forward, "Forward") }
+                IconButton({ delete = marked }) { Icon(Icons.Filled.Delete, "Delete") }
+            }) else TopAppBar(
                 navigationIcon = { IconButton(back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
                 title = {
-                    if (c != null) Row(Modifier.clickable(onClickLabel = "Contact info") { info = true }, verticalAlignment = Alignment.CenterVertically) {
-                        PersonPhoto(rt, c.name, c.peerId, c.avatar, 40.dp); Spacer(Modifier.width(12.dp))
+                    if (c != null) Row(Modifier.fillMaxWidth().clickable(onClickLabel = "Contact info") { info = true }, verticalAlignment = Alignment.CenterVertically) {
+                        Box(if (c.avatar != null) Modifier.clickable(onClickLabel = "Show photo") { photo = true } else Modifier) { PersonPhoto(rt, c.name, c.peerId, c.avatar, 40.dp) }; Spacer(Modifier.width(12.dp))
                         Column {
                             Text(c.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            val until = typing[chatId] ?: 0; var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-                            LaunchedEffect(until) { now = System.currentTimeMillis(); delay((until - now).coerceAtLeast(0)); now = System.currentTimeMillis() }
-                            val status = when { until > now -> "typing…"; c.peerId in online -> "online"; else -> peer?.lastSeen?.let(::lastSeenText) }
+                            val t = typingNow(typing[chatId])
+                            val status = when { t != null -> t; c.peerId in online -> "online"; else -> peer?.lastSeen?.let(::lastSeenText) }
                             if (status != null) Text(status, style = MaterialTheme.typography.bodySmall, maxLines = 1, color = if (status.startsWith("last")) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary)
                         }
                     }
@@ -96,68 +132,134 @@ fun ChatScreen(rt: ChatRuntime, chatId: String, me: String, back: () -> Unit) {
                 Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(if (c.hold) "${c.name}'s security key changed after you verified it. Nothing is being sent. Check with them before you continue." else "${c.name} is using a new phone or key. Confirm with them if you did not expect this.", Modifier.weight(1f).padding(vertical = 10.dp), style = MaterialTheme.typography.bodySmall)
                     TextButton({ verify = true }) { Text("Check") }
-                    TextButton({ scope.launch { rt.acceptNewKeys(chatId) } }) { Text(if (c.hold) "Send anyway" else "OK") }
+                    TextButton({ act { rt.acceptNewKeys(chatId) } }) { Text(if (c.hold) "Send anyway" else "OK") }
                 }
             }
             Box(Modifier.weight(1f)) {
-                MessageList(rows, list) { picked = it }
+                val actions = remember(chatId, name, me) {
+                    BubbleActions(rt, name, me, open = { m, f -> if (f.kind == FileKind.IMAGE || f.kind == FileKind.VIDEO) viewer = m to f else act { openElsewhere(context, rt, f, false) } }, load = { f -> scope.launch { rt.load(f)?.let { snack.showSnackbar(it) } } }, place = { openMap(context, rt, it) },
+                        reply = { editing = null; reply = it }, jump = ::jump, reactions = { who = it.id }, tap = { m -> if (marked.isEmpty()) false else { marked = if (marked.any { it.id == m.id }) marked.filter { it.id != m.id } else marked + m; true } })
+                }
+                Messages(rows, list, Modifier, actions, unread?.after, unread?.count ?: 0, marked.map { it.id }.toSet(), flash) { m -> if (marked.isEmpty()) picked = m else actions.tap(m) }
+                if (rows.loadState.refresh is LoadState.Loading && rows.itemCount == 0) CircularProgressIndicator(Modifier.align(Alignment.Center))
                 if (rows.itemCount == 0 && rows.loadState.refresh is LoadState.NotLoading) Text("Messages here are end-to-end encrypted.\nSay salam to start.", Modifier.align(Alignment.Center), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 val away by remember { derivedStateOf { list.firstVisibleItemIndex > 8 } }
-                if (away) SmallFloatingActionButton({ scope.launch { list.scrollToItem(0) } }, Modifier.align(Alignment.BottomEnd).padding(12.dp)) { Icon(Icons.Filled.KeyboardArrowDown, "Latest messages") }
+                if (away || startAt != null) SmallFloatingActionButton({ scope.launch { startAt = null; list.scrollToItem(0) } }, Modifier.align(Alignment.BottomEnd).padding(12.dp)) { BadgedBox({ if ((c?.unread ?: 0) > 0) Badge { Text("${c?.unread}") } }) { Icon(Icons.Filled.KeyboardArrowDown, "Latest messages") } }
             }
             (editing ?: reply)?.let { m ->
                 Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerHigh).padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(if (editing != null) "Edit message" else if (m.mine) "Reply to yourself" else "Reply to ${c?.name.orEmpty()}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                        Text(preview(m), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
-                    }
-                    IconButton({ if (editing != null) text = c?.draft.orEmpty(); editing = null; reply = null }) { Icon(Icons.Filled.Close, "Cancel") }
+                    if (editing != null) Column(Modifier.weight(1f)) { Text("Edit message", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary); Text(preview(m), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall) }
+                    else { QuoteText(m, name, Modifier.weight(1f).padding(vertical = 6.dp)); m.files.firstOrNull()?.thumb?.let { Thumb(it, Modifier.size(40.dp)) } }
+                    IconButton({ if (editing != null) text = TextFieldValue(c?.draft.orEmpty()); editing = null; reply = null }) { Icon(Icons.Filled.Close, "Cancel reply") }
                 }
             }
-            if (c?.blocked == true) TextButton({ scope.launch { try { rt.block(c.peerId, false) } catch (e: IOException) { snack.showSnackbar(explain(e)) } catch (e: ApiException) { snack.showSnackbar(explain(e)) } } }, Modifier.fillMaxWidth().padding(8.dp)) { Text("You blocked ${c.name}. Tap to unblock.") }
-            else Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.Bottom) {
-                TextField(text.orEmpty(), { text = it; typed = true }, Modifier.weight(1f), placeholder = { Text("Message") }, maxLines = 6, shape = RoundedCornerShape(24.dp),
-                    colors = TextFieldDefaults.colors(focusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent, unfocusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent))
-                Spacer(Modifier.width(8.dp))
-                FilledIconButton({
-                    val t = text.orEmpty().trim(); val e = editing; val r = reply
-                    if (t.isNotEmpty()) { text = ""; editing = null; reply = null; scope.launch { if (e != null) { rt.edit(e.id, t); text = c?.draft.orEmpty() } else rt.send(chatId, t, r?.id) } }
-                }, Modifier.size(52.dp), enabled = !text.isNullOrBlank()) { Icon(Icons.AutoMirrored.Filled.Send, "Send") }
+            if (c?.blocked == true) TextButton({ act { rt.block(c.peerId, false) } }, Modifier.fillMaxWidth().padding(8.dp)) { Text("You blocked ${c.name}. Tap to unblock.") }
+            else Composer(rt, text ?: TextFieldValue(), { if (it.text != text?.text) typed = true; text = it }, editing != null, { attach = true }, ::say, { on -> rt.typing(chatId, on, true) },
+                { take -> val r = reply?.id; reply = null; startAt = null; act { rt.send(chatId, "", r, listOf(rt.media.prepareVoice(take.file, take.ms, take.wave))) } }) {
+                val t = text?.text.orEmpty().trim(); val e = editing; val r = reply
+                if (t.isNotEmpty()) { text = TextFieldValue(); editing = null; reply = null; unread = null; act { if (e != null) { rt.edit(e.id, t); text = TextFieldValue(c?.draft.orEmpty()) } else { startAt = null; rt.send(chatId, t, r?.id) } } }
             }
         }
     }
 
-    if (info && c != null) ContactSheet(rt, c, peer, { info = false }) { info = false; verify = true }
+    if (info && c != null) ContactSheet(rt, c, peer, { info = false }, { info = false; photo = true }) { info = false; verify = true }
     if (verify && c != null) VerifySheet(rt, chatId, c.name) { verify = false }
+    if (attach) ModalBottomSheet({ attach = false }) {
+        FlowRow(Modifier.fillMaxWidth().padding(16.dp).navigationBarsPadding(), Arrangement.SpaceEvenly) {
+            AttachItem("Gallery", MIcons.Photo) { leaveFor { gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) } }
+            AttachItem("Camera", MIcons.Camera) { leaveFor { val u = rt.media.shareUri(rt.media.tempFile(".jpg")); shot = u.toString(); camera.launch(u) } }
+            AttachItem("Document", MIcons.Document) { leaveFor { documents.launch(arrayOf("*/*")) } }
+            AttachItem("Audio", MIcons.Music) { leaveFor { documents.launch(arrayOf("audio/*")) } }
+            AttachItem("Location", Icons.Filled.LocationOn) { attach = false; place = true }
+        }
+    }
     picked?.let { m ->
         val done = { picked = null }
         ModalBottomSheet(done, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-            if (!m.deleted && m.seq != null) Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), Arrangement.SpaceEvenly) {
-                for (e in listOf("👍", "❤️", "😂", "😮", "😢", "🙏")) TextButton({ done(); scope.launch { rt.react(m.id, if (m.reactions[me] == e) "" else e) } }) { Text(e, style = MaterialTheme.typography.headlineSmall) }
+            if (!m.deleted && m.seq != null) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp), Arrangement.SpaceEvenly, Alignment.CenterVertically) {
+                for (e in listOf("👍", "❤️", "😂", "😮", "😢", "🙏")) TextButton({ done(); act { rt.react(m.id, if (m.reactions[me] == e) "" else e) } }, contentPadding = PaddingValues(6.dp), modifier = Modifier.background(if (m.reactions[me] == e) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent, androidx.compose.foundation.shape.CircleShape)) { Text(e, style = MaterialTheme.typography.headlineSmall) }
+                FilledTonalIconButton({ done(); react = m }) { Icon(Icons.Filled.Add, "More emoji") }
             }
-            @Composable fun action(label: String, run: suspend () -> Unit) = ListItem({ Text(label) }, Modifier.combinedClickable(onClick = { done(); scope.launch { run() } }), colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent))
-            if (m.state == MessageState.FAILED && m.mine) action("Send again") { rt.retry(m.id) }
-            if (!m.deleted) {
-                if (m.seq != null) action("Reply") { editing = null; reply = m }
-                if (m.text.isNotEmpty()) action("Copy") { clip.setText(AnnotatedString(m.text)) }
-                if (m.mine && m.seq != null && System.currentTimeMillis() - m.at < 15 * 60_000) action("Edit") { reply = null; editing = m; text = m.text }
+            @Composable fun action(label: String, run: () -> Unit) = ListItem({ Text(label) }, Modifier.clickable { done(); run() }, colors = ListItemDefaults.colors(containerColor = Color.Transparent))
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                if (m.state == MessageState.FAILED && m.mine) action("Send again") { act { rt.retry(m.id) } }
+                if (!m.deleted) {
+                    if (m.seq != null) action("Reply") { editing = null; reply = m }
+                    if (!m.unreadable && m.files.none { it.local }) action("Forward") { forward = listOf(m.id) }
+                    if (m.text.isNotEmpty()) action("Copy") { clip.setText(AnnotatedString(m.text)); say("Copied") }
+                    if (m.mine && m.seq != null && m.files.isEmpty() && m.place == null && System.currentTimeMillis() - m.at < 15 * 60_000) action("Edit") { reply = null; editing = m; text = TextFieldValue(m.text, TextRange(m.text.length)) }
+                    if (m.mine && m.seq != null) action("Message info") { about = m }
+                }
+                action("Select") { marked = listOf(m) }
+                action("Delete") { delete = listOf(m) }
+                Spacer(Modifier.navigationBarsPadding().height(12.dp))
             }
-            action("Delete for me") { rt.deleteForMe(m.id) }
-            if (m.mine && !m.deleted) action("Delete for everyone") {
-                val problem = try { rt.deleteForEveryone(m.id); null } catch (e: IOException) { "No internet. The message was not deleted." } catch (e: ApiException) { "This message is too old to delete for everyone." }
-                problem?.let { snack.showSnackbar(it) }
+        }
+    }
+    react?.let { m -> ModalBottomSheet({ react = null }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) { EmojiPicker(Modifier.fillMaxWidth().fillMaxHeight(.7f).navigationBarsPadding()) { e -> react = null; act { rt.react(m.id, e) } } } }
+    who?.let { id ->
+        val m by produceState<Message?>(null, id, newest) { value = rt.message(id) }
+        ModalBottomSheet({ who = null }) {
+            Column(Modifier.navigationBarsPadding().padding(bottom = 16.dp)) {
+                Text("Reactions", Modifier.padding(horizontal = 24.dp), style = MaterialTheme.typography.titleMedium)
+                m?.reactions?.forEach { (u, e) -> ListItem({ Text(if (u == me) "You" else name) }, if (u == me) Modifier.clickable { who = null; act { rt.react(id, "") } } else Modifier, supportingContent = if (u == me) ({ Text("Tap to remove") }) else null, trailingContent = { Text(e, style = MaterialTheme.typography.headlineSmall) }, colors = ListItemDefaults.colors(containerColor = Color.Transparent)) }
             }
-            Spacer(Modifier.navigationBarsPadding().height(12.dp))
+        }
+    }
+    about?.let { m ->
+        val i by produceState<Pair<MessageInfo?, String?>>(null to null) { var r: MessageInfo? = null; val p = attempt { r = rt.api.messageInfo(m.id) }; value = r to p }
+        AlertDialog({ about = null }, { TextButton({ about = null }) { Text("Close") } }, title = { Text("Message info") }, text = {
+            Column { val x = i.first; fun t(v: Long?) = v?.let { dayLabel(dayOf(it)) + ", " + clock(it) } ?: "Not yet"
+                if (i.second != null) Text(i.second!!) else if (x == null) CircularProgressIndicator() else { Text("Sent: " + t(x.sentAt)); Text("Delivered: " + t(x.deliveredAt)); Text("Read: " + if (x.readAt == null && rt.me.value?.readReceipts == false) "Read receipts are off" else t(x.readAt)) } }
+        })
+    }
+    if (delete.isNotEmpty()) {
+        val l = delete; val all = l.all { it.mine && !it.deleted }
+        AlertDialog({ delete = emptyList() }, {
+            Column(horizontalAlignment = Alignment.End) {
+                if (all) TextButton({ delete = emptyList(); marked = emptyList(); scope.launch {
+                    val p = try { l.forEach { rt.deleteForEveryone(it) }; null } catch (_: IOException) { "No internet. The message was not deleted." } catch (_: SignedOut) { "Signed out." } catch (_: ApiException) { "Older than 60 hours: this can only be deleted for you." }
+                    p?.let { snack.showSnackbar(it) }
+                } }) { Text("Delete for everyone") }
+                TextButton({ delete = emptyList(); marked = emptyList(); act { l.forEach { rt.deleteForMe(it.id) } } }) { Text("Delete for me") }
+                TextButton({ delete = emptyList() }) { Text("Cancel") }
+            }
+        }, title = { Text(if (l.size == 1) "Delete message?" else "Delete ${l.size} messages?") }, text = { Text(if (all) "\"For everyone\" also removes it from $name's phone. It works for 60 hours after sending." else "It is removed from this phone only.") })
+    }
+}
+
+/** "typing…" that ends by itself, even when the other phone lost its connection. */
+@Composable
+internal fun typingNow(t: Typing?): String? {
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }; val until = t?.until ?: 0
+    LaunchedEffect(until) { now = System.currentTimeMillis(); delay((until - now).coerceAtLeast(0)); now = System.currentTimeMillis() }
+    return if (until > now) (if (t!!.audio) "recording audio…" else "typing…") else null
+}
+
+@Composable
+private fun AttachItem(label: String, icon: ImageVector, go: () -> Unit) = Column(Modifier.width(96.dp).clickable(onClick = go).padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+    Surface(Modifier.size(56.dp), androidx.compose.foundation.shape.CircleShape, MaterialTheme.colorScheme.primaryContainer) { Box(contentAlignment = Alignment.Center) { Icon(icon, null, tint = MaterialTheme.colorScheme.onPrimaryContainer) } }
+    Spacer(Modifier.height(6.dp)); Text(label, style = MaterialTheme.typography.labelMedium)
+}
+
+/** Choose one or more chats. The file itself is not uploaded again. */
+@Composable
+private fun ForwardScreen(rt: ChatRuntime, ids: List<String>, close: () -> Unit, done: (Int) -> Unit) {
+    val chats by remember { rt.chats() }.collectAsStateWithLifecycle(emptyList()); var to by remember { mutableStateOf<Set<String>>(emptySet()) }; val scope = rememberSafeScope(rt); var problem by remember { mutableStateOf<String?>(null) }; var busy by remember { mutableStateOf(false) }
+    SubPage("Forward to…", close, actions = { TextButton({ busy = true; scope.launch { problem = attempt { rt.forward(ids, to.toList()) }; busy = false; if (problem == null) done(to.size) } }, enabled = to.isNotEmpty() && !busy) { Text("Send (${to.size})") } }) { pad ->
+        LazyColumn(Modifier.padding(pad).fillMaxSize()) {
+            problem?.let { item("p") { Text(it, Modifier.padding(16.dp), color = MaterialTheme.colorScheme.error) } }
+            items(chats.filter { !it.blocked }, { it.id }) { c -> ListItem({ Text(c.name) }, Modifier.clickable { to = if (c.id in to) to - c.id else if (to.size < 5) to + c.id else to }, leadingContent = { PersonPhoto(rt, c.name, c.peerId, c.avatar) }, trailingContent = { Checkbox(c.id in to, null) }) }
         }
     }
 }
 
 /** Two people compare these keys face to face or on a call. That is what rules out a dishonest server. */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun VerifySheet(rt: ChatRuntime, chatId: String, name: String, close: () -> Unit) {
-    var keys by remember { mutableStateOf<Fingerprints?>(null) }; var problem by remember { mutableStateOf<String?>(null) }; var round by remember { mutableIntStateOf(0) }; val scope = rememberCoroutineScope()
-    LaunchedEffect(round) { try { keys = rt.fingerprints(chatId) } catch (e: IOException) { problem = "No internet. Try again." } catch (e: ApiException) { problem = "$name's keys are not available." } catch (e: UntrustedKey) { problem = "The server returned a key that does not check out. Do not send anything private." } }
+    var keys by remember { mutableStateOf<Fingerprints?>(null) }; var problem by remember { mutableStateOf<String?>(null) }; var round by remember { mutableIntStateOf(0) }; val scope = rememberSafeScope(rt)
+    LaunchedEffect(round) { try { keys = rt.fingerprints(chatId) } catch (e: IOException) { problem = "No internet. Try again." } catch (e: ApiException) { problem = "$name's keys are not available." } catch (e: SignedOut) { problem = "Signed out." } catch (e: UntrustedKey) { problem = "The server returned a key that does not check out. Do not send anything private." } }
     ModalBottomSheet(close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).navigationBarsPadding().padding(bottom = 16.dp)) {
             Text("Verify $name", style = MaterialTheme.typography.titleLarge); Spacer(Modifier.height(8.dp))
@@ -179,42 +281,3 @@ private fun VerifySheet(rt: ChatRuntime, chatId: String, name: String, close: ()
 @Composable
 private fun KeyText(label: String, key: String) { Spacer(Modifier.height(16.dp)); Text(label, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary); Text(key, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace) }
 
-/** Also used by the performance test, so what is measured is what ships. */
-@Composable
-fun MessageList(rows: LazyPagingItems<MessageRow>, state: LazyListState, modifier: Modifier = Modifier, onPick: (Message) -> Unit) =
-    LazyColumn(modifier.fillMaxSize(), state, reverseLayout = true, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)) {
-        items(rows.itemCount, key = rows.itemKey { it.row }, contentType = { "m" }) { i ->
-            val r = rows[i] ?: return@items
-            val older = if (i + 1 < rows.itemCount) rows.peek(i + 1) else null
-            val m = remember(r) { r.toCore() }; val day = remember(r.at) { dayOf(r.at) }
-            Column {
-                if (older == null || dayOf(older.at) != day) DayChip(dayLabel(day))
-                Bubble(m, onPick)
-            }
-        }
-    }
-
-@Composable
-private fun DayChip(label: String) = Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), Alignment.Center) {
-    Text(label, Modifier.clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh).padding(horizontal = 12.dp, vertical = 4.dp), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-}
-
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun Bubble(m: Message, onPick: (Message) -> Unit) = Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), if (m.mine) Arrangement.End else Arrangement.Start) {
-    val colors = LocalChatColors.current
-    Column(horizontalAlignment = if (m.mine) Alignment.End else Alignment.Start) {
-        Column(
-            Modifier.widthIn(max = 300.dp).clip(RoundedCornerShape(16.dp, 16.dp, if (m.mine) 4.dp else 16.dp, if (m.mine) 16.dp else 4.dp))
-                .background(if (m.mine) colors.mine else colors.theirs).combinedClickable(onLongClick = { onPick(m) }, onClick = { if (m.state == MessageState.FAILED) onPick(m) }).padding(horizontal = 12.dp, vertical = 7.dp),
-        ) {
-            val quiet = m.deleted || m.unreadable
-            Text(if (quiet) preview(m) else m.text, style = MaterialTheme.typography.bodyLarge, fontStyle = if (quiet) FontStyle.Italic else null, color = if (quiet) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface)
-            Row(Modifier.align(Alignment.End), verticalAlignment = Alignment.CenterVertically) {
-                Text((if (m.edited && !m.deleted) "edited  " else "") + clock(m.at), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (m.mine && !m.deleted) { Spacer(Modifier.width(4.dp)); Ticks(m.state) }
-            }
-        }
-        if (m.reactions.isNotEmpty()) Text(m.reactions.values.toSet().joinToString(" "), Modifier.padding(horizontal = 6.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHigh).padding(horizontal = 8.dp, vertical = 2.dp))
-    }
-}

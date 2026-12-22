@@ -9,7 +9,7 @@ import kotlinx.coroutines.flow.Flow
 data class ChatRow(
     @PrimaryKey val id: String, val peerId: String, val name: String, val lastText: String, val lastAt: Long, val lastMine: Boolean, val lastState: Int?, val lastMessageId: String?,
     val unread: Int, val lastReadSeq: Long, val lastSeq: Long, val clearedSeq: Long, val pinnedAt: Long?, val archived: Boolean, val mutedUntil: Long?, val draft: String, val securityNotice: Boolean, val hold: Boolean,
-    val avatar: String?, val blocked: Boolean,
+    val avatar: String?, val blocked: Boolean, val readSent: Long, val markedUnread: Boolean, val hidden: Boolean,
 )
 
 /** People in the phone's contact list. [userId] is set when they have an account. */
@@ -22,6 +22,7 @@ data class MessageRow(
     @PrimaryKey(autoGenerate = true) val row: Long = 0,
     val id: String, val chatId: String, val senderId: String, val mine: Boolean, val seq: Long?, val sortKey: Long, val at: Long, val state: Int, val text: String, val replyTo: String?,
     val files: String, val reactions: String, val edited: Boolean, val deleted: Boolean, val forwarded: Boolean, val unreadable: Boolean,
+    val place: String?,
 )
 
 @Fts4(contentEntity = MessageRow::class, tokenizer = FtsOptions.TOKENIZER_UNICODE61)
@@ -38,7 +39,7 @@ data class MessageFts(val text: String)
 
 @Dao
 interface ChatDao {
-    @Query("SELECT * FROM chats WHERE archived = :archived ORDER BY pinnedAt IS NULL, pinnedAt DESC, lastAt DESC") fun watch(archived: Boolean): Flow<List<ChatRow>>
+    @Query("SELECT * FROM chats WHERE archived = :archived AND NOT hidden ORDER BY pinnedAt IS NULL, pinnedAt DESC, lastAt DESC") fun watch(archived: Boolean): Flow<List<ChatRow>>
     @Query("SELECT * FROM chats WHERE id = :id") fun watchOne(id: String): Flow<ChatRow?>
     @Query("SELECT * FROM chats WHERE id = :id") suspend fun get(id: String): ChatRow?
     @Query("SELECT * FROM chats") suspend fun all(): List<ChatRow>
@@ -57,6 +58,10 @@ interface MessageDao {
     @Insert suspend fun insert(m: MessageRow)
     @Insert suspend fun insertAll(m: List<MessageRow>)
     @Update suspend fun update(m: MessageRow)
+    @Query("SELECT seq FROM messages WHERE chatId = :chat AND seq IS NOT NULL AND sortKey < 1125899906842624 ORDER BY sortKey DESC LIMIT 1") suspend fun newestSeq(chat: String): Long?
+    @Query("SELECT COUNT(*) FROM messages WHERE chatId = :chat AND sortKey > :seq AND sortKey < 1125899906842624 AND NOT mine") suspend fun countAfter(chat: String, seq: Long): Int
+    @Query("SELECT files FROM messages WHERE chatId = :chat AND files != '' AND seq <= :upTo") suspend fun filesUpTo(chat: String, upTo: Long): List<String>
+    @Query("SELECT COUNT(*) FROM messages WHERE files LIKE '%' || :id || '%'") suspend fun usesFile(id: String): Int
     @Query("DELETE FROM messages WHERE chatId = :chat AND seq <= :upTo") suspend fun clear(chat: String, upTo: Long)
     @Query("DELETE FROM messages WHERE id = :id") suspend fun deleteForMe(id: String)
     @Query("SELECT m.* FROM messages m JOIN messages_fts f ON m.row = f.rowid WHERE messages_fts MATCH :query ORDER BY m.row DESC LIMIT :n") suspend fun search(query: String, n: Int): List<MessageRow>
@@ -99,7 +104,7 @@ interface StateDao {
 
 @Database(
     entities = [ChatRow::class, MessageRow::class, MessageFts::class, SeenRow::class, OutboxRow::class, DeviceRow::class, DeviceListRow::class, SecretRow::class, NumberRow::class, ContactRow::class],
-    version = 2, exportSchema = true,
+    version = 3, exportSchema = true,
 )
 abstract class ChatDatabase : RoomDatabase() {
     abstract fun chats(): ChatDao
@@ -107,6 +112,14 @@ abstract class ChatDatabase : RoomDatabase() {
     abstract fun state(): StateDao
     abstract fun contacts(): ContactDao
     companion object {
+        val FROM_2 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE chats ADD COLUMN readSent INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE chats ADD COLUMN markedUnread INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE chats ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE messages ADD COLUMN place TEXT")
+            }
+        }
         val FROM_1 = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE chats ADD COLUMN avatar TEXT")

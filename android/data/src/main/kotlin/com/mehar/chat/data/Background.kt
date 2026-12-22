@@ -40,7 +40,7 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             WorkManager.getInstance(c).enqueueUniqueWork("mehar-sync", ExistingWorkPolicy.APPEND_OR_REPLACE, w)
         }
         /** Safety net for phones whose battery settings drop a push. */
-        fun keepAlive(c: Context) = WorkManager.getInstance(c).enqueueUniquePeriodicWork("mehar-periodic", ExistingPeriodicWorkPolicy.KEEP, PeriodicWorkRequestBuilder<SyncWorker>(6, TimeUnit.HOURS).setConstraints(online).build())
+        fun keepAlive(c: Context, push: Boolean) = WorkManager.getInstance(c).enqueueUniquePeriodicWork("mehar-periodic", ExistingPeriodicWorkPolicy.UPDATE, PeriodicWorkRequestBuilder<SyncWorker>(if (push) 360 else 15, TimeUnit.MINUTES).setConstraints(online).build())
     }
 }
 
@@ -82,9 +82,14 @@ class Notifications(private val c: Context) {
             .setCategory(NotificationCompat.CATEGORY_MESSAGE).setPriority(NotificationCompat.PRIORITY_HIGH).setPublicVersion(hidden)
             .setVisibility(if (showOnLockScreen) NotificationCompat.VISIBILITY_PUBLIC else NotificationCompat.VISIBILITY_PRIVATE).build())
     }
+    fun codeRequest() {
+        if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(c, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
+        val open = c.packageManager.getLaunchIntentForPackage(c.packageName)?.putExtra(EXTRA_PAGE, "people")?.setAction("people") ?: return
+        NotificationManagerCompat.from(c).notify(3, base(MESSAGES).setContentTitle("Someone asked for a code").setContentText("Open Invite people to answer").setAutoCancel(true).setContentIntent(PendingIntent.getActivity(c, 3, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)).build())
+    }
     fun syncing(): Notification = base(SYNC).setContentTitle("Checking for messages").build()
     fun clear(chatId: String) = NotificationManagerCompat.from(c).cancel(chatId, 2)
     fun clearAll() = NotificationManagerCompat.from(c).cancelAll()
     private fun base(channel: String) = NotificationCompat.Builder(c, channel).setSmallIcon(R.drawable.ic_mehar_notify).setColor(0xFF0B7A5B.toInt())
-    companion object { const val EXTRA_CHAT = "mehar.chatId"; private const val MESSAGES = "messages"; private const val SYNC = "sync" }
+    companion object { const val EXTRA_CHAT = "mehar.chatId"; const val EXTRA_PAGE = "mehar.page"; private const val MESSAGES = "messages"; private const val SYNC = "sync" }
 }

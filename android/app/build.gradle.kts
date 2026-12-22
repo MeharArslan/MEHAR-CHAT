@@ -15,8 +15,8 @@ android {
         applicationId = "com.mehar.chat"
         minSdk = 26
         targetSdk = 36
-        versionCode = 4
-        versionName = "0.4.0"
+        versionCode = 5
+        versionName = "0.4.1"
         // Phones only. The emulator tests ask for x86_64.
         ndk { abiFilters += (providers.gradleProperty("mehar.abis").orNull ?: "arm64-v8a,armeabi-v7a").split(",") }
         buildConfigField("String", "SERVER_URL", prop("mehar.serverUrl"))
@@ -32,7 +32,7 @@ android {
     }
     buildTypes {
         debug { applicationIdSuffix = ".debug"; signingConfig = signingConfigs.getByName("test") }
-        release { signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("test"); isMinifyEnabled = true; isShrinkResources = true; proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt")) }
+        release { signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("test"); isMinifyEnabled = true; isShrinkResources = true; proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "rules.pro") }
         // Internal, for CI only: the same optimised code as release plus a performance test that adb starts. Never given to people.
         create("perf") {
             initWith(getByName("release"))

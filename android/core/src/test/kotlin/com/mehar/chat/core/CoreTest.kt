@@ -82,4 +82,10 @@ class CoreTest {
         for (x in listOf("0300 1234567", "+92 300-1234567", "00923001234567")) assertEquals("+923001234567", normalizePhone(x))
         for (x in listOf("", "123", "abc", "+0300123456")) assertNull(normalizePhone(x))
     }
+
+    @Test fun anyPartOfAnEncryptedFileCanBeOpened() {
+        val plain = ByteArray(5_000) { (it * 31 + it / 7).toByte() }; val o = java.io.ByteArrayOutputStream(); val s = FileCipher.encrypt(plain.inputStream(), o); val enc = o.toByteArray()
+        for (at in listOf(0, 1, 15, 16, 17, 1000, 4096, 4999)) for (n in listOf(1, 15, 16, 33, 900)) { val k = minOf(n, plain.size - at); val b = ByteArray(k + 3); enc.copyInto(b, 3, at, at + k); FileCipher.openPart(s, at.toLong(), b, 3, k); assertContentEquals(plain.copyOfRange(at, at + k), b.copyOfRange(3, 3 + k)) }
+        val edge = FileSecret(s.key, ByteArray(16) { -1 }, s.sha256); FileCipher.openPart(edge, 64, ByteArray(16), 0, 16) // counter overflow must not fail
+    }
 }

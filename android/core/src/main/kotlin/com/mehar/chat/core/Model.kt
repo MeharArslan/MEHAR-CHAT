@@ -6,7 +6,20 @@ enum class MessageState { FAILED, PENDING, SENT, DELIVERED, READ;
 }
 
 /** [key], [iv] and [sha256] are base64; see [FileCipher]. */
-data class FileRef(val id: String, val key: String, val iv: String, val sha256: String, val name: String, val mime: String, val size: Long)
+data class FileRef(
+    /** The server's ID, or "local-..." until the file has been uploaded. */
+    val id: String, val key: String, val iv: String, val sha256: String, val name: String, val mime: String, val size: Long,
+    /** Small JPEG, base64. It travels inside the encrypted message, so the server sees no picture at all. */
+    val thumb: String? = null, val width: Int = 0, val height: Int = 0, val durationMs: Long = 0,
+    /** Loudness 0..31 over time; only for voice notes. */
+    val wave: List<Int> = emptyList(), val voice: Boolean = false,
+) {
+    val local get() = id.startsWith(LOCAL)
+    val kind get() = when { voice -> FileKind.VOICE; mime.startsWith("image/") && !mime.contains("svg") -> FileKind.IMAGE; mime.startsWith("video/") -> FileKind.VIDEO; mime.startsWith("audio/") -> FileKind.AUDIO; else -> FileKind.DOCUMENT }
+    companion object { const val LOCAL = "local-" }
+}
+enum class FileKind { IMAGE, VIDEO, AUDIO, VOICE, DOCUMENT }
+data class Place(val lat: Double, val lng: Double, val label: String = "", val thumb: String? = null)
 
 data class Message(
     val id: String,
@@ -28,6 +41,7 @@ data class Message(
     val forwarded: Boolean = false,
     /** The phone could not decrypt it. Shown as such, never hidden. */
     val unreadable: Boolean = false,
+    val place: Place? = null,
 )
 
 data class Chat(
@@ -55,6 +69,11 @@ data class Chat(
     val avatar: String? = null,
     /** I blocked this person. */
     val blocked: Boolean = false,
+    /** How far the server knows that I have read. Behind [lastReadSeq] = still to be sent. */
+    val readSent: Long = 0,
+    val markedUnread: Boolean = false,
+    /** Deleted from my list; a new message brings it back. */
+    val hidden: Boolean = false,
 )
 
 const val PENDING_SORT_BASE = 1L shl 50
@@ -62,7 +81,10 @@ const val PENDING_SORT_BASE = 1L shl 50
 fun preview(m: Message) = when {
     m.deleted -> "Message deleted"
     m.unreadable -> "Message could not be decrypted"
-    m.text.isNotEmpty() -> m.text.take(120)
-    m.files.isNotEmpty() -> m.files.first().name
+    m.text.isNotEmpty() && m.files.isEmpty() -> m.text.take(120)
+    m.place != null -> "📍 Location"
+    m.files.isNotEmpty() -> m.files.first().let { f -> when (f.kind) { FileKind.IMAGE -> if (m.files.size > 1) "📷 ${m.files.size} photos" else "📷 Photo"; FileKind.VIDEO -> "🎥 Video"; FileKind.VOICE -> "🎤 Voice message " + duration(f.durationMs); FileKind.AUDIO -> "🎵 ${f.name}"; FileKind.DOCUMENT -> "📄 ${f.name}" } }
     else -> ""
 }
+
+fun duration(ms: Long): String { val s = ms / 1000; return if (s >= 3600) "%d:%02d:%02d".format(s / 3600, s / 60 % 60, s % 60) else "%d:%02d".format(s / 60, s % 60) }

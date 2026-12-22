@@ -35,6 +35,8 @@ class MemoryStore : Store {
     override suspend fun saveChat(chat: Chat) { s = s.copy(chats = s.chats + (chat.id to chat)) }
     override suspend fun message(id: String) = s.messages[id]
     override suspend fun saveMessage(message: Message) { s = s.copy(messages = s.messages + (message.id to message)) }
+    override suspend fun newestSeq(chatId: String) = list(chatId).mapNotNull { it.seq }.maxOrNull() ?: 0
+    override suspend fun countAfter(chatId: String, seq: Long) = list(chatId).count { !it.mine && (it.seq ?: 0) > seq }
     override suspend fun clearMessages(chatId: String, upTo: Long): Message? { s = s.copy(messages = s.messages.filterValues { it.chatId != chatId || (it.seq ?: Long.MAX_VALUE) > upTo }); return list(chatId).lastOrNull() }
     override suspend fun outbox() = s.outbox.values.sortedBy { it.createdAt }
     override suspend fun saveOutbox(item: OutboxItem) { s = s.copy(outbox = s.outbox + (item.id to item)) }

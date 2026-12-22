@@ -19,7 +19,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
 
-class ChatConfig(val serverUrl: String, val crypto: E2ee, val push: PushConfig? = null)
+class ChatConfig(val serverUrl: String, val crypto: E2ee, val push: PushConfig? = null, val version: String = "")
 class PushConfig(val projectId: String, val appId: String, val apiKey: String, val senderId: String)
 
 /**
@@ -27,13 +27,21 @@ class PushConfig(val projectId: String, val appId: String, val apiKey: String, v
  * nothing here knows which app it runs in.
  */
 class ChatRuntime private constructor(private val context: Context, val config: ChatConfig) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    val crashes = CrashLog(context, config.version)
+    /** Last net under everything that runs by itself: the problem is recorded and the app goes on. Screens use it too. */
+    val guard = CoroutineExceptionHandler { _, e -> if (e is Error) throw e; crashes.survived(e) }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + guard)
     private val box = SecretBox(context)
     private val creds = SecureCredentials(context, box)
-    val db: ChatDatabase = Room.databaseBuilder(context, ChatDatabase::class.java, "mehar-chat.db").addMigrations(ChatDatabase.FROM_1).build()
-    private val store = RoomStore(db, box)
+    val db: ChatDatabase = Room.databaseBuilder(context, ChatDatabase::class.java, "mehar-chat.db").addMigrations(ChatDatabase.FROM_1, ChatDatabase.FROM_2).build()
     private val http = OkHttpPort(config.serverUrl)
     val api = Api(http, creds)
+    val media = MediaFiles(context, api, http)
+    val recorder = VoiceRecorder(context, media)
+    val player = SoundPlayer(context, scope)
+    val places = PlaceFinder(context)
+    val tiles = MapTiles(context, config.version)
+    private val store = RoomStore(db, box, media::remove)
     private val live = LiveSocket(config.serverUrl, api, creds)
     val notifications = Notifications(context)
     val phoneBook = PhoneBook(context)
@@ -52,9 +60,13 @@ class ChatRuntime private constructor(private val context: Context, val config: 
     private val _online = MutableStateFlow<Set<String>>(emptySet())
     val online: StateFlow<Set<String>> = _online
     /** chatId -> time the signal ends by itself. */
-    private val _typing = MutableStateFlow<Map<String, Long>>(emptyMap())
-    val typing: StateFlow<Map<String, Long>> = _typing
+    private val _typing = MutableStateFlow<Map<String, Typing>>(emptyMap())
+    val typing: StateFlow<Map<String, Typing>> = _typing
     @Volatile var openChatId: String? = null
+        set(v) { field = v; engine?.reading = v }
+    /** Goes up when somebody asked for a code; only for people who may invite. */
+    private val _asked = MutableStateFlow(0)
+    val asked: StateFlow<Int> = _asked
     private var engine: ChatEngine? = null
     private val flushing = AtomicBoolean()
 
@@ -63,6 +75,7 @@ class ChatRuntime private constructor(private val context: Context, val config: 
     val ready: Boolean get() = config.serverUrl.isNotEmpty() && config.crypto !== EncryptionNotApproved
 
     init {
+        crashes.install()
         scope.launch { setUser(creds.load()) }
         scope.launch(Dispatchers.Main.immediate) {
             ProcessLifecycleOwner.get().lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -72,7 +85,7 @@ class ChatRuntime private constructor(private val context: Context, val config: 
     }
 
     private fun setUser(c: Credentials?) {
-        engine = c?.let { ChatEngine(it.userId, api, store, config.crypto) { chat, m -> if (openChatId != chat.id && (chat.mutedUntil ?: 0) < System.currentTimeMillis()) notifications.message(named(chat), m) } }
+        engine = c?.let { ChatEngine(it.userId, api, store, config.crypto, uploader = media, onNotice = { notifications.codeRequest(); _asked.update { n -> n + 1 } }) { chat, m -> if (openChatId != chat.id && (chat.mutedUntil ?: 0) < System.currentTimeMillis()) notifications.message(named(chat), m) } }
         if (c == null || c.accessToken.isEmpty()) _me.value = null
         _user.value = when { c == null -> Login.Out; c.accessToken.isEmpty() -> Login.NeedsPin(c.phone); else -> Login.In(c.userId) }
     }
@@ -80,14 +93,21 @@ class ChatRuntime private constructor(private val context: Context, val config: 
 
     // ---------- account ----------
 
-    suspend fun activate(phone: String, code: String, pin: String) {
+    /** One-time code from an invitation: a new account, or a new password for a forgotten one. */
+    suspend fun activate(phone: String, code: String, password: String) = join(phone) { name, a -> api.activate(phone, code, password, name, config.crypto.suite, a) }
+    /** An account that already exists, on this phone for the first time. */
+    suspend fun signIn(phone: String, password: String) {
+        if (creds.load()?.phone == phone) return loginWithPin(password)
+        join(phone) { name, a -> api.loginNewPhone(phone, password, name, config.crypto.suite, a) }
+    }
+    private suspend fun join(phone: String, call: suspend (String, NewAccount) -> Credentials) {
         check(ready) { "not configured" }
         val before = creds.load()
         if (before != null && before.phone != phone) throw ApiException(409, "other_account_here") // its messages are on this phone
         val oldAccount = store.account(); val oldIdentity = store.identity()
         val a = withContext(Dispatchers.Default) { config.crypto.createAccount(100) }
         store.atomically { store.saveAccount(a.state); store.saveIdentity(a.identity) } // private keys are on disk before the public ones leave the phone
-        val c = try { api.activate(phone, code, pin, "${Build.MANUFACTURER} ${Build.MODEL}".take(60), config.crypto.suite, a) } catch (e: Exception) {
+        val c = try { call("${Build.MANUFACTURER} ${Build.MODEL}".take(60), a) } catch (e: Exception) {
             withContext(NonCancellable) { store.atomically { oldAccount?.let { store.saveAccount(it) }; oldIdentity?.let { store.saveIdentity(it) } } }
             throw e
         }
@@ -95,7 +115,8 @@ class ChatRuntime private constructor(private val context: Context, val config: 
         store.saveAccount(config.crypto.markPublished(checkNotNull(store.account())))
         db.state().saveNumber(NumberRow(FALLBACK_AT, System.currentTimeMillis()))
         setUser(c)
-        SyncWorker.start(context); SyncWorker.keepAlive(context)
+        config.push?.let { Push.start(context, it) }
+        SyncWorker.start(context); SyncWorker.keepAlive(context, config.push != null)
     }
     suspend fun loginWithPin(pin: String) { setUser(api.login(pin)); config.push?.let { Push.start(context, it) }; SyncWorker.start(context) } // logout removed the push token
     /** Keeps messages and keys on this phone; the PIN opens them again. */
@@ -108,10 +129,12 @@ class ChatRuntime private constructor(private val context: Context, val config: 
     fun chat(id: String): Flow<Chat?> = db.chats().watchOne(id).combine(known) { r, k -> r?.toCore()?.let { c -> c.copy(name = k[c.peerId]?.name ?: c.name) } }
     /** Like the lists: the name saved on this phone comes first. */
     private fun named(c: Chat) = c.copy(name = known.value[c.peerId]?.name ?: c.name)
-    fun messages(chatId: String): Flow<PagingData<MessageRow>> = channelFlow {
+    /** Where to start reading so that this message is on the screen with a few newer ones below it. Null = not on this phone. */
+    suspend fun startFor(chatId: String, id: String): Long? = db.messages().get(id)?.let { m -> db.messages().newer(chatId, m.sortKey, 12).lastOrNull()?.sortKey ?: m.sortKey }
+    fun messages(chatId: String, startAt: Long? = null): Flow<PagingData<MessageRow>> = channelFlow {
         val f = InvalidatingPagingSourceFactory { MessagePages(db.messages(), chatId) }
         launch { changes("messages").collect { f.invalidate() } }
-        Pager(PagingConfig(pageSize = 40, prefetchDistance = 30, initialLoadSize = 80, enablePlaceholders = false, maxSize = 400), pagingSourceFactory = f).flow.collect { send(it) }
+        Pager(PagingConfig(pageSize = 40, prefetchDistance = 30, initialLoadSize = 80, enablePlaceholders = false, maxSize = 400), initialKey = startAt, pagingSourceFactory = f).flow.collect { send(it) }
     }
     private fun changes(table: String): Flow<Unit> = callbackFlow {
         val o = object : InvalidationTracker.Observer(table) { override fun onInvalidated(tables: Set<String>) { trySend(Unit) } }
@@ -119,15 +142,33 @@ class ChatRuntime private constructor(private val context: Context, val config: 
         awaitClose { scope.launch(Dispatchers.IO) { db.invalidationTracker.removeObserver(o) } }
     }.conflate()
 
-    suspend fun send(chatId: String, text: String, replyTo: String? = null) { awaitEngine()?.compose(chatId, text, replyTo); push() }
+    suspend fun send(chatId: String, text: String, replyTo: String? = null, files: List<FileRef> = emptyList(), place: Place? = null) { awaitEngine()?.compose(chatId, text, replyTo, files, place = place); push() }
+    suspend fun forward(ids: List<String>, chats: List<String>) { val e = awaitEngine() ?: return; for (c in chats) for (id in ids) e.forward(id, c); push() }
+    suspend fun message(id: String): Message? = db.messages().get(id)?.toCore()
+    /** Small things load by themselves; video and documents wait for a tap. */
+    fun autoLoad(f: FileRef) {
+        if (media.has(f) || f.local || f.id in media.failed.value || f.id in media.progress.value || f.kind == FileKind.VIDEO || f.kind == FileKind.DOCUMENT || f.kind == FileKind.AUDIO) return
+        if (autoLoadOn == 0 || autoLoadOn == 1 && context.getSystemService(android.net.ConnectivityManager::class.java).isActiveNetworkMetered) return
+        scope.launch { load(f) }
+    }
+    /** 0 never, 1 only on Wi-Fi, 2 always. */
+    var autoLoadOn: Int get() = ui.getInt("auto", 2); set(v) = ui.edit().putInt("auto", v).apply()
+    private val ui = context.getSharedPreferences("mehar_chat_media", Context.MODE_PRIVATE)
+    /** Null when it worked, else the reason. */
+    suspend fun load(f: FileRef): String? = try { media.fetch(f); null } catch (_: IOException) { "No connection. Try again." } catch (e: ApiException) { if (e.status == 404) "This file is no longer on the server." else "This file cannot be opened." } catch (_: SignedOut) { "Signed out." }
     suspend fun edit(id: String, text: String) { awaitEngine()?.edit(id, text); push() }
     suspend fun react(id: String, emoji: String) { awaitEngine()?.react(id, emoji); push() }
     suspend fun retry(id: String) { awaitEngine()?.retry(id); push() }
     suspend fun deleteForEveryone(id: String) { awaitEngine()?.deleteForEveryone(id) }
-    suspend fun deleteForMe(id: String) = db.messages().deleteForMe(id)
+    suspend fun deleteForMe(id: String) {
+        val m = message(id) ?: return
+        db.state().removeOutbox(id); db.messages().deleteForMe(id); media.remove(m.files.filter { db.messages().usesFile(it.id) == 0 })
+        db.chats().get(m.chatId)?.takeIf { it.lastMessageId == id }?.let { c -> val n = db.messages().from(m.chatId, Long.MAX_VALUE, 1).firstOrNull()?.toCore(); db.chats().save(c.copy(lastText = n?.let(::preview).orEmpty(), lastMine = n?.mine ?: false, lastState = n?.takeIf { it.mine }?.state?.ordinal, lastMessageId = n?.id)) }
+    }
     suspend fun saveDraft(chatId: String, text: String) = db.chats().draft(chatId, text)
-    suspend fun markRead(chatId: String) { notifications.clear(chatId); try { awaitEngine()?.markRead(chatId) } catch (_: IOException) { SyncWorker.start(context) } catch (_: ApiException) {} }
-    fun typing(chatId: String, on: Boolean) = live.typing(chatId, on)
+    /** [mark] also removes a mark the person set by hand, without opening the chat. */
+    suspend fun markRead(chatId: String, mark: Boolean = false) { notifications.clear(chatId); try { awaitEngine()?.let { e -> if (mark) e.reading = chatId; e.markRead(chatId); if (mark && openChatId != chatId) e.reading = openChatId } } catch (_: IOException) { SyncWorker.start(context) } catch (_: ApiException) { SyncWorker.start(context) } catch (_: SignedOut) { lock() } }
+    fun typing(chatId: String, on: Boolean, audio: Boolean = false) = live.typing(chatId, on, audio)
     /** Words are matched by their beginning. Quotes stop search operators from being interpreted. */
     suspend fun search(text: String) = text.split(Regex("""\s+""")).map { it.replace("\"", "") }.filter { it.isNotBlank() }.joinToString(" ") { "\"$it*\"" }
         .let { if (it.isEmpty()) emptyList() else db.messages().search(it, 100) }
@@ -177,8 +218,8 @@ class ChatRuntime private constructor(private val context: Context, val config: 
     suspend fun updateMe(name: String? = null, about: String? = null, lastSeen: Audience? = null, online: Audience? = null, photo: Audience? = null, aboutVisible: Audience? = null, readReceipts: Boolean? = null) {
         api.updateMe(name, about, lastSeen, online, photo, aboutVisible, readReceipts); loadMe()
     }
-    suspend fun setPhoto(uri: android.net.Uri?) {
-        val data = uri?.let { withContext(Dispatchers.IO) { profilePhoto(context, it) } }
+    /** A finished JPEG, or null to remove the photo. */
+    suspend fun setPhoto(data: ByteArray?) {
         api.withToken { t -> if (data == null) http.bytes("DELETE", "/v1/me/avatar", t) else http.bytes("PUT", "/v1/me/avatar", t, "image/jpeg", data) }
         loadMe()
     }
@@ -188,8 +229,8 @@ class ChatRuntime private constructor(private val context: Context, val config: 
         val f = java.io.File(context.cacheDir, "photos/$avatar"); if (f.exists()) return@withContext f
         try {
             val b = api.withToken { http.bytes("GET", "/v1/users/$userId/avatar", it) }
-            f.parentFile!!.mkdirs(); val t = java.io.File.createTempFile("p", null, f.parentFile); t.writeBytes(b); t.renameTo(f); f
-        } catch (_: IOException) { null } catch (_: ApiException) { null } catch (_: SignedOut) { null }
+            f.parentFile!!.mkdirs(); val t = java.io.File.createTempFile("photo", null, f.parentFile); t.writeBytes(b); t.renameTo(f); f
+        } catch (_: IOException) { null } catch (_: ApiException) { null } catch (_: SignedOut) { null } // a missing photo is never a reason to stop
     }
     suspend fun profile(userId: String): Profile = api.profile(userId).also { p -> _online.update { if (p.online == true) it + userId else it - userId } }
     suspend fun block(userId: String, on: Boolean) { api.block(userId, on); awaitEngine()?.refreshChats() }
@@ -198,13 +239,15 @@ class ChatRuntime private constructor(private val context: Context, val config: 
     private fun push() {
         SyncWorker.start(context)
         if (!flushing.compareAndSet(false, true)) return
-        scope.launch { try { while (awaitEngine()?.flush() is FlushResult.RetryIn) delay(3_000) } finally { flushing.set(false) } }
+        scope.launch { try { while (sendAll() is FlushResult.RetryIn) delay(3_000) } finally { flushing.set(false) }; if (db.state().outbox().any { it.envelopes == null } && live.connected) push() }
     }
+
+    private suspend fun sendAll(): FlushResult { val e = awaitEngine() ?: return FlushResult.NeedsLogin; val r = e.flush(); if (r != FlushResult.Done) return r; val u = e.uploadPending(); return if (u == FlushResult.Done) e.flush() else u }
 
     /** One full round: receive, send, look after keys. Used by the worker and after a push. */
     suspend fun round(): FlushResult {
         val e = awaitEngine() ?: return FlushResult.NeedsLogin
-        return try { e.sync(); val r = e.flush(); lookAfterKeys(e); uploadPushToken(); r }
+        return try { e.sync(); e.sendReads(); val r = sendAll(); lookAfterKeys(e); uploadPushToken(); r }
         catch (_: SignedOut) { lock(); FlushResult.NeedsLogin }
         catch (_: IOException) { FlushResult.RetryIn(0) }
         catch (x: ApiException) { FlushResult.RetryIn(x.retryAfterMs ?: 0) }
@@ -222,12 +265,12 @@ class ChatRuntime private constructor(private val context: Context, val config: 
         try {
             when (x) {
                 Live.Connected -> {
-                    _online.value = emptySet(); _connections.update { it + 1 }; round()
+                    _online.value = emptySet(); _typing.value = emptyMap(); _connections.update { it + 1 }; round()
                     e.refreshChats(); loadMe(); syncContacts() // names, photos and blocks changed while away
                 }
                 Live.SignedOutByServer -> lock()
                 is Live.Event -> when (x.type) {
-                    "typing_start", "typing_stop" -> x.data["conversationId"]?.jsonPrimitive?.content?.let { c -> _typing.update { if (x.type == "typing_start") it + (c to System.currentTimeMillis() + 6_000) else it - c } }
+                    "typing_start", "typing_stop" -> x.data["conversationId"]?.jsonPrimitive?.content?.let { c -> _typing.update { if (x.type == "typing_start") it + (c to Typing(System.currentTimeMillis() + 6_000, x.data["what"]?.jsonPrimitive?.content == "audio")) else it - c } }
                     "user_online", "user_offline" -> x.data["userId"]?.jsonPrimitive?.content?.let { u -> _online.update { if (x.type == "user_online") it + u else it - u } }
                     else -> if (!e.onEvent(x.type, x.data)) e.sync()
                 }
@@ -252,6 +295,8 @@ class ChatRuntime private constructor(private val context: Context, val config: 
         internal fun getOrNull() = current
     }
 }
+
+data class Typing(val until: Long, val audio: Boolean)
 
 sealed interface Login {
     data object Loading : Login

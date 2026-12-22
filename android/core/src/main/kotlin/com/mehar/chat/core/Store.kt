@@ -39,6 +39,10 @@ interface Store {
     suspend fun saveChat(chat: Chat)
     suspend fun message(id: String): Message?
     suspend fun saveMessage(message: Message)
+    /** Position of the newest message that is really on this phone; 0 if none. */
+    suspend fun newestSeq(chatId: String): Long
+    /** Messages from the other person after [seq]. */
+    suspend fun countAfter(chatId: String, seq: Long): Int
     /** Removes the text of everything up to [upTo] and returns the newest message left, if any. */
     suspend fun clearMessages(chatId: String, upTo: Long): Message?
 

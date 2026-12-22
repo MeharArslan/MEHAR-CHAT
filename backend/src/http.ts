@@ -94,7 +94,7 @@ export function publicApp({ db, cfg, auth, messages, files, admin, limits, rt }:
     const b = parse(z.object({ phone: z.string().max(24), name: z.string().trim().max(60).default('') }), q.body);
     limits.take(`code:${normalizePhone(b.phone)}`, 3, HOUR);
     await auth.requestCode(b.phone, b.name);
-    r.sendStatus(202);
+    r.status(202).json({});
   });
   app.post('/v1/auth/code/check', json, async (q, r) => {
     limits.take(`act:${ip(q)}`, 10, 15 * MIN);
@@ -107,7 +107,7 @@ export function publicApp({ db, cfg, auth, messages, files, admin, limits, rt }:
     const b = parse(z.object({ app: z.string().max(40), model: z.string().max(80), android: z.string().max(40), trace: z.string().min(1).max(16_000) }), q.body);
     await db.rows('INSERT INTO crash_reports (app, phone_model, android, trace) VALUES ($1,$2,$3,$4)', [b.app, b.model, b.android, b.trace]);
     await db.rows('DELETE FROM crash_reports WHERE id <= (SELECT max(id) FROM crash_reports) - 500');
-    r.sendStatus(202);
+    r.status(202).json({});
   });
 
   app.post('/v1/auth/login', json, async (q, r) => {

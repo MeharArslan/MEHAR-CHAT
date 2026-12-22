@@ -37,6 +37,20 @@ class OkHttpPort(private val baseUrl: String) : HttpPort {
         client.newCall(Request.Builder().url(baseUrl + path).method(method, data?.toRequestBody(mime?.toMediaType())).header("Authorization", "Bearer $bearer").build())
             .execute().use { it.code to (it.body?.bytes() ?: ByteArray(0)) }
     }
+    suspend fun send(method: String, path: String, bearer: String, body: RequestBody, headers: Map<String, String>): Pair<Int, Unit> = withContext(Dispatchers.IO) {
+        slow.newCall(Request.Builder().url(baseUrl + path).method(method, body).header("Authorization", "Bearer $bearer").apply { headers.forEach { (k, v) -> header(k, v) } }.build()).cancellable { it.code to Unit }
+    }
+    /** [read] gets the status, the length that follows (or -1) and the bytes. */
+    suspend fun download(path: String, bearer: String, from: Long, read: suspend (Int, Long, java.io.InputStream) -> Unit): Pair<Int, Unit> = withContext(Dispatchers.IO) {
+        slow.newCall(Request.Builder().url(baseUrl + path).header("Authorization", "Bearer $bearer").apply { if (from > 0) header("Range", "bytes=$from-") }.build()).cancellable { r ->
+            if (r.isSuccessful || r.code == 416) read(r.code, r.body?.contentLength() ?: -1, r.body!!.byteStream()); r.code to Unit
+        }
+    }
+    private val slow = client.newBuilder().writeTimeout(60, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS).build()
+    private suspend fun <T> Call.cancellable(use: suspend (Response) -> T): T {
+        val watch = currentCoroutineContext()[Job]?.invokeOnCompletion { cancel() }
+        try { return execute().use { use(it) } } finally { watch?.dispose() }
+    }
     private companion object { val JSON = "application/json".toMediaType() }
 }
 
@@ -49,6 +63,7 @@ sealed interface Live {
 /** The live connection. Runs only while the app is on screen; in the background FCM takes over. */
 class LiveSocket(private val baseUrl: String, private val api: Api, private val creds: CredentialStore) {
     @Volatile private var socket: Socket? = null
+    val connected get() = socket?.connected() == true
 
     /** Stays connected until cancelled. */
     suspend fun run(onLive: suspend (Live) -> Unit) {
@@ -74,8 +89,8 @@ class LiveSocket(private val baseUrl: String, private val api: Api, private val 
     }
 
     /** Best effort: a lost typing signal does not matter. */
-    fun typing(chatId: String, on: Boolean) { socket?.emit(if (on) "typing_start" else "typing_stop", JSONObject().put("conversationId", chatId)) }
+    fun typing(chatId: String, on: Boolean, audio: Boolean = false) { socket?.emit(if (on) "typing_start" else "typing_stop", JSONObject().put("conversationId", chatId).put("what", if (audio) "audio" else "text")) }
 
     private class Closed(val renew: Boolean)
-    private companion object { val EVENTS = listOf("receive_message", "message_delivered", "message_read", "message_deleted", "conversation_update", "devices_changed", "typing_start", "typing_stop", "user_online", "user_offline") }
+    private companion object { val EVENTS = listOf("receive_message", "message_delivered", "message_read", "message_deleted", "conversation_update", "devices_changed", "typing_start", "typing_stop", "user_online", "user_offline", "code_requested") }
 }

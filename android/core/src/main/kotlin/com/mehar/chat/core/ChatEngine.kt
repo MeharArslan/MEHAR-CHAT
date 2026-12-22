@@ -23,6 +23,9 @@ fun backoff(attempt: Int, random: Random = Random): Long {
     return top / 2 + random.nextLong(top / 2 + 1)
 }
 
+/** Puts an encrypted local file on the server and returns the ID it got there. Continues where it stopped. */
+fun interface Uploader { suspend fun upload(f: FileRef): String }
+
 /**
  * Sending, receiving and synchronizing. Holds no Android types.
  * The database is the single source of truth: screens observe it and never wait for the network.
@@ -33,11 +36,15 @@ class ChatEngine(
     private val store: Store,
     private val crypto: E2ee,
     private val now: () -> Long = System::currentTimeMillis,
+    private val uploader: Uploader = Uploader { throw IOException("no uploader") },
+    /** Somebody asked for a code (only people who may invite get this). */
+    private val onNotice: suspend () -> Unit = {},
     /** Called after commit for a new message from the other person. */
     private val onIncoming: suspend (Chat, Message) -> Unit = { _, _ -> },
 ) {
     private val state = Mutex()   // key material and message rows
     private val sending = Mutex() // one sender, so order is kept
+    private val uploading = Mutex() // apart from sending, so that a long video does not hold up text
     private val keys = Mutex()    // one key upload at a time
     private var lastPending = 0L
     private var failures = 0
@@ -45,15 +52,15 @@ class ChatEngine(
     // ---------- writing ----------
 
     /** Saves the message and returns at once. Works without internet. */
-    suspend fun compose(chatId: String, text: String, replyTo: String? = null, files: List<FileRef> = emptyList(), forwarded: Boolean = false): String = state.withLock {
-        require(text.isNotBlank() || files.isNotEmpty())
+    suspend fun compose(chatId: String, text: String, replyTo: String? = null, files: List<FileRef> = emptyList(), forwarded: Boolean = false, place: Place? = null): String = state.withLock {
+        require(text.isNotBlank() || files.isNotEmpty() || place != null)
         val id = UUID.randomUUID().toString(); val t = now()
         lastPending = maxOf(lastPending + 1, t)
-        val m = Message(id, chatId, me, true, null, PENDING_SORT_BASE + lastPending, t, MessageState.PENDING, text, replyTo, files, forwarded = forwarded)
+        val m = Message(id, chatId, me, true, null, PENDING_SORT_BASE + lastPending, t, MessageState.PENDING, text, replyTo, files, forwarded = forwarded, place = place)
         store.atomically {
             store.saveMessage(m)
-            store.saveOutbox(OutboxItem(id, chatId, "message", null, Content(text, replyTo, files, forwarded), lastPending))
-            store.chat(chatId)?.let { store.saveChat(it.showing(m).copy(draft = "", archived = false)) }
+            store.saveOutbox(OutboxItem(id, chatId, "message", null, Content(text, replyTo, files, forwarded, place), lastPending))
+            store.chat(chatId)?.let { store.saveChat(it.showing(m).copy(draft = "", archived = false, hidden = false)) }
         }
         id
     }
@@ -74,6 +81,13 @@ class ChatEngine(
         }
     }
 
+    /** Files are not uploaded again: the other chat gets the same encrypted file and its key. */
+    suspend fun forward(messageId: String, chatId: String): String {
+        val m = requireNotNull(store.message(messageId)) { "unknown message" }
+        require(!m.deleted && !m.unreadable && m.files.none { it.local }) { "cannot be forwarded" }
+        return compose(chatId, m.text, null, m.files, forwarded = true, place = m.place)
+    }
+
     suspend fun retry(messageId: String) = state.withLock {
         val m = store.message(messageId) ?: return@withLock
         if (m.state != MessageState.FAILED) return@withLock
@@ -81,7 +95,7 @@ class ChatEngine(
         val again = m.copy(state = MessageState.PENDING, sortKey = PENDING_SORT_BASE + lastPending)
         store.atomically {
             store.saveMessage(again); refreshPreview(again)
-            store.saveOutbox(OutboxItem(m.id, m.chatId, "message", null, Content(m.text, m.replyTo, m.files, m.forwarded), lastPending))
+            store.saveOutbox(OutboxItem(m.id, m.chatId, "message", null, Content(m.text, m.replyTo, m.files, m.forwarded, m.place), lastPending))
         }
     }
 
@@ -98,6 +112,7 @@ class ChatEngine(
     suspend fun flush(): FlushResult = sending.withLock {
         val blockedChats = HashSet<String>()
         for (item in store.outbox()) {
+            if (item.content.files.any { it.local }) continue // see uploadPending
             if (item.chatId in blockedChats || store.chat(item.chatId)?.hold == true) continue
             try { sendOne(item) }
             catch (e: OnHold) { continue }
@@ -111,6 +126,26 @@ class ChatEngine(
             catch (e: UntrustedKey) { fail(item); state.withLock { store.chat(item.chatId)?.let { store.saveChat(it.copy(securityNotice = true)) } }; blockedChats += item.chatId }
         }
         failures = 0
+        FlushResult.Done
+    }
+
+    /** Uploads waiting files one by one, then lets [flush] send their messages. */
+    suspend fun uploadPending(): FlushResult = uploading.withLock {
+        for (item in store.outbox()) for (f in item.content.files.filter { it.local }) {
+            if (store.outbox().none { it.id == item.id }) break // deleted while waiting
+            val id = try { uploader.upload(f) }
+                catch (e: SignedOut) { return FlushResult.NeedsLogin }
+                catch (e: IOException) { return FlushResult.RetryIn(backoff(failures++)) }
+                catch (e: ApiException) { if (e.status == 429) return FlushResult.RetryIn(e.retryAfterMs ?: backoff(failures++)); fail(item); break }
+            fun List<FileRef>.uploaded() = map { if (it.id == f.id) it.copy(id = id) else it }
+            state.withLock {
+                val o = store.outbox().firstOrNull { it.id == item.id }
+                if (o != null) store.atomically {
+                    store.message(item.id)?.let { store.saveMessage(it.copy(files = it.files.uploaded())) }
+                    store.saveOutbox(OutboxItem(o.id, o.chatId, o.kind, o.targetId, o.content.copy(files = o.content.files.uploaded()), o.createdAt, null, o.undo))
+                }
+            }
+        }
         FlushResult.Done
     }
 
@@ -251,10 +286,10 @@ class ChatEngine(
                     "devices_changed" -> p.str("userId")?.let { store.markDevicesStale(it) }
                     "conversation_update" -> store.chat(chatId!!)?.let { c ->
                         when (p.str("change")) {
-                            "read" -> store.saveChat(c.readUpTo(p.long("lastReadSeq") ?: 0))
+                            "read" -> (p.long("lastReadSeq") ?: 0).let { seq -> store.saveChat(c.readUpTo(seq).copy(readSent = maxOf(c.readSent, seq), markedUnread = false)) }
                             "settings" -> with(Api.Companion) {
                                 val cleared = p.long("clearedSeq") ?: 0
-                                var n = c.copy(pinnedAt = p.time("pinnedAt"), archived = p.bool("archived"), mutedUntil = p.time("mutedUntil"))
+                                var n = c.copy(pinnedAt = p.time("pinnedAt"), archived = p.bool("archived"), mutedUntil = p.time("mutedUntil"), markedUnread = p.bool("markedUnread"), hidden = p.bool("hidden"))
                                 if (cleared > c.clearedSeq) n = n.copy(clearedSeq = cleared).readUpTo(cleared).showing(store.clearMessages(c.id, cleared))
                                 store.saveChat(n)
                             }
@@ -264,6 +299,7 @@ class ChatEngine(
                 store.saveCursor(e.seq)
             }
         }
+        if (e.type == "code_requested") onNotice()
     }
 
     private suspend fun receive(list: List<IncomingMessage>) {
@@ -294,9 +330,9 @@ class ChatEngine(
                 when (m.kind) {
                     "message" -> if (m.seq > chat.clearedSeq) {
                         val row = Message(m.id, m.chatId, m.senderId, mine, m.seq, m.seq, m.at, if (mine) MessageState.SENT else MessageState.DELIVERED,
-                            content?.text.orEmpty(), content?.replyTo, content?.files.orEmpty(), forwarded = content?.forwarded ?: false, unreadable = content == null)
+                            content?.text.orEmpty(), content?.replyTo, content?.files.orEmpty(), forwarded = content?.forwarded ?: false, unreadable = content == null, place = content?.place)
                         store.saveMessage(row)
-                        var c = chat.copy(lastSeq = maxOf(chat.lastSeq, m.seq), archived = false)
+                        var c = chat.copy(lastSeq = maxOf(chat.lastSeq, m.seq), archived = false, hidden = false)
                         if (!mine && m.seq > c.lastReadSeq) { c = c.copy(unread = c.unread + 1); fresh = row }
                         store.saveChat(if (row.at >= c.lastAt) c.showing(row) else c)
                     }
@@ -317,13 +353,30 @@ class ChatEngine(
         return try { deviceList(userId).firstOrNull { it.deviceId == deviceId } } catch (e: ApiException) { null } catch (e: UntrustedKey) { null }
     }
 
+    /**
+     * The person is looking at this chat. Only messages that are really on this phone count, never "everything the server has".
+     * What was read is saved first, so it is still sent later when there is no internet now.
+     */
     suspend fun markRead(chatId: String) {
-        val c = store.chat(chatId) ?: return
-        val upTo = c.lastSeq
-        if (upTo <= c.lastReadSeq && c.unread == 0) return
-        state.withLock { store.chat(chatId)?.let { store.saveChat(it.readUpTo(upTo)) } }
-        api.read(chatId, upTo)
+        val changed = state.withLock {
+            val c = store.chat(chatId) ?: return
+            val n = c.readUpTo(maxOf(store.newestSeq(chatId), c.lastReadSeq))
+            if (n != c) store.saveChat(n)
+            n.lastReadSeq > n.readSent || n.markedUnread
+        }
+        if (changed) sendReads()
     }
+
+    /** Reports what was read and not yet reported. Part of every round, so a lost request is repeated. */
+    suspend fun sendReads() {
+        for (c in store.chats()) {
+            if (c.lastReadSeq <= c.readSent && !(c.markedUnread && c.unread == 0 && c.id == reading)) continue
+            api.read(c.id, maxOf(1, c.lastReadSeq))
+            state.withLock { store.chat(c.id)?.let { store.saveChat(it.copy(readSent = maxOf(it.readSent, c.lastReadSeq), markedUnread = false)) } }
+        }
+    }
+    /** The chat on the screen; opening it removes the "unread" mark. */
+    @Volatile var reading: String? = null
 
     // ---------- verification ----------
 
@@ -359,7 +412,7 @@ class ChatEngine(
             store.atomically {
                 for (r in remote) {
                     val c = store.chat(r.id) ?: Chat(r.id, r.peerId, r.name, lastAt = r.lastAt ?: 0)
-                    store.saveChat(c.copy(name = r.name, lastSeq = maxOf(c.lastSeq, r.lastSeq), clearedSeq = r.clearedSeq, pinnedAt = r.pinnedAt, archived = r.archived, mutedUntil = r.mutedUntil, avatar = r.avatar, blocked = r.blocked).readUpTo(r.lastReadSeq))
+                    store.saveChat(c.copy(name = r.name, lastSeq = maxOf(c.lastSeq, r.lastSeq), clearedSeq = r.clearedSeq, pinnedAt = r.pinnedAt, archived = r.archived, mutedUntil = r.mutedUntil, avatar = r.avatar, blocked = r.blocked, readSent = maxOf(c.readSent, r.lastReadSeq), markedUnread = r.markedUnread, hidden = r.hidden).readUpTo(r.lastReadSeq))
                 }
             }
         }
@@ -396,13 +449,13 @@ class ChatEngine(
     }
     private suspend fun wipe(id: String) {
         val m = store.message(id) ?: return
-        val n = m.copy(text = "", files = emptyList(), reactions = emptyMap(), replyTo = null, deleted = true, unreadable = false)
+        val n = m.copy(text = "", files = emptyList(), place = null, reactions = emptyMap(), replyTo = null, deleted = true, unreadable = false)
         store.saveMessage(n); refreshPreview(n)
     }
+    private suspend fun Chat.readUpTo(seq: Long) = if (seq < lastReadSeq) this else copy(lastReadSeq = seq, unread = store.countAfter(id, seq))
     private suspend fun refreshPreview(m: Message) { store.chat(m.chatId)?.let { if (it.lastMessageId == m.id) store.saveChat(it.showing(m)) } }
 }
 
 private fun Chat.showing(m: Message?) = if (m == null) copy(lastText = "", lastMine = false, lastState = null, lastMessageId = null)
     else copy(lastText = preview(m), lastAt = m.at, lastMine = m.mine, lastState = if (m.mine) m.state else null, lastMessageId = m.id)
-private fun Chat.readUpTo(seq: Long) = if (seq < lastReadSeq) this else copy(lastReadSeq = seq, unread = if (seq >= lastSeq) 0 else unread)
 private fun Message.reacted(who: String, emoji: String) = copy(reactions = if (emoji.isEmpty()) reactions - who else reactions + (who to emoji))

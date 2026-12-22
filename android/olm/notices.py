@@ -24,6 +24,7 @@ with open(out, 'w') as f:
     for t, who in sorted(texts.items(), key=lambda x: x[1]): f.write('\n\n' + ', '.join(who) + '\n' + t)
 md = here + '/../../docs/RUST-DEPENDENCIES.md'
 open(md, 'w').write(f'# Rust packages inside the phone library\n\nGenerated from `Cargo.lock` by `android/olm/notices.py`. {len(rows)} packages, build-time macros included.\n\n| Package | Version | Licence | Licence files |\n|---|---|---|---|\n' + '\n'.join(f'| {n} | {v} | {l} | {f} |' for n, v, l, f, _ in rows) + '\n')
+with open(out, 'a') as f: f.write('\n\nEmoji list: emojibase-data 16.0.3\n\n' + open(here + '/../licences-extra/emojibase-MIT.txt').read() + '\n\nMap pictures: (c) OpenStreetMap contributors, openstreetmap.org/copyright. Icons: Material Icons, Apache License 2.0.\n')
 print(len(rows), 'packages;', 'without a licence file:', [r[0] for r in rows if r[3].startswith('none')])
 bad = [r[:3] for r in rows if re.search(r'GPL|MPL|EPL|CDDL|SSPL|Proprietary', r[2])]
 sys.exit(f'copyleft or unknown licence: {bad}' if bad else 0)

@@ -4,7 +4,7 @@ import androidx.room.withTransaction
 import com.mehar.chat.core.*
 import java.nio.ByteBuffer
 
-class RoomStore(private val db: ChatDatabase, private val box: SecretBox) : Store {
+class RoomStore(private val db: ChatDatabase, private val box: SecretBox, private val onFilesGone: suspend (List<FileRef>) -> Unit = {}) : Store {
     private val chats = db.chats(); private val messages = db.messages(); private val state = db.state()
 
     override suspend fun <T> atomically(block: suspend () -> T): T = db.withTransaction { block() }
@@ -37,11 +37,15 @@ class RoomStore(private val db: ChatDatabase, private val box: SecretBox) : Stor
     override suspend fun saveChat(chat: Chat) = chats.save(chat.toRow())
     override suspend fun message(id: String) = messages.get(id)?.toCore()
     override suspend fun saveMessage(message: Message) {
+        if (message.deleted) messages.get(message.id)?.toCore()?.files?.takeIf { it.isNotEmpty() }?.let { gone -> onFilesGone(gone.filter { messages.usesFile(it.id) <= 1 }) }
         val row = messages.rowOf(message.id)
         if (row == null) messages.insert(message.toRow()) else messages.update(message.toRow(row))
     }
+    override suspend fun newestSeq(chatId: String) = messages.newestSeq(chatId) ?: 0
+    override suspend fun countAfter(chatId: String, seq: Long) = messages.countAfter(chatId, seq)
     override suspend fun clearMessages(chatId: String, upTo: Long): Message? {
-        messages.clear(chatId, upTo)
+        val files = messages.filesUpTo(chatId, upTo).flatMap(RowJson::files)
+        messages.clear(chatId, upTo); onFilesGone(files.filter { messages.usesFile(it.id) == 0 })
         return messages.from(chatId, Long.MAX_VALUE, 1).firstOrNull()?.toCore()
     }
 
@@ -61,7 +65,7 @@ class RoomStore(private val db: ChatDatabase, private val box: SecretBox) : Stor
 private fun DeviceRow.toCore() = RemoteDevice(deviceId, userId, suite, identity, verified)
 private val STATES = MessageState.entries
 
-fun ChatRow.toCore() = Chat(id, peerId, name, lastText, lastAt, lastMine, lastState?.let { STATES[it] }, lastMessageId, unread, lastReadSeq, lastSeq, clearedSeq, pinnedAt, archived, mutedUntil, draft, securityNotice, hold, avatar, blocked)
-fun Chat.toRow() = ChatRow(id, peerId, name, lastText, lastAt, lastMine, lastState?.ordinal, lastMessageId, unread, lastReadSeq, lastSeq, clearedSeq, pinnedAt, archived, mutedUntil, draft, securityNotice, hold, avatar, blocked)
-fun MessageRow.toCore() = Message(id, chatId, senderId, mine, seq, sortKey, at, STATES[state], text, replyTo, RowJson.files(files), RowJson.reactions(reactions), edited, deleted, forwarded, unreadable)
-fun Message.toRow(row: Long = 0) = MessageRow(row, id, chatId, senderId, mine, seq, sortKey, at, state.ordinal, text, replyTo, RowJson.files(files), RowJson.reactions(reactions), edited, deleted, forwarded, unreadable)
+fun ChatRow.toCore() = Chat(id, peerId, name, lastText, lastAt, lastMine, lastState?.let { STATES[it] }, lastMessageId, unread, lastReadSeq, lastSeq, clearedSeq, pinnedAt, archived, mutedUntil, draft, securityNotice, hold, avatar, blocked, readSent, markedUnread, hidden)
+fun Chat.toRow() = ChatRow(id, peerId, name, lastText, lastAt, lastMine, lastState?.ordinal, lastMessageId, unread, lastReadSeq, lastSeq, clearedSeq, pinnedAt, archived, mutedUntil, draft, securityNotice, hold, avatar, blocked, readSent, markedUnread, hidden)
+fun MessageRow.toCore() = Message(id, chatId, senderId, mine, seq, sortKey, at, STATES[state], text, replyTo, RowJson.files(files), RowJson.reactions(reactions), edited, deleted, forwarded, unreadable, RowJson.place(place))
+fun Message.toRow(row: Long = 0) = MessageRow(row, id, chatId, senderId, mine, seq, sortKey, at, state.ordinal, text, replyTo, RowJson.files(files), RowJson.reactions(reactions), edited, deleted, forwarded, unreadable, RowJson.place(place))

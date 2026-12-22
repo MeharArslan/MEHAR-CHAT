@@ -47,7 +47,7 @@ internal fun SubPage(title: String, back: () -> Unit, snack: SnackbarHostState =
 /** The phone's contacts: first those with an account, then, for people allowed to invite, everyone else. */
 @Composable
 internal fun NewChatScreen(rt: ChatRuntime, back: () -> Unit, open: (String) -> Unit) {
-    val scope = rememberCoroutineScope(); val snack = remember { SnackbarHostState() }; val context = LocalContext.current
+    val scope = rememberSafeScope(rt); val snack = remember { SnackbarHostState() }; val context = LocalContext.current
     val contacts by rt.contacts.collectAsStateWithLifecycle(null); val me by rt.me.collectAsStateWithLifecycle()
     var allowed by remember { mutableStateOf(rt.phoneBook.allowed) }; var refused by rememberSaveable { mutableStateOf(false) }; var busy by remember { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }; var byNumber by remember { mutableStateOf(false) }; var inviting by remember { mutableStateOf<Pair<String, String>?>(null) }
@@ -104,7 +104,7 @@ internal fun Heading(text: String) = Text(text, Modifier.padding(16.dp, 16.dp, 1
 /** Makes a one-time link and hands it to WhatsApp or any other app. [recovery] = the person has an account but lost the phone or the PIN. */
 @Composable
 internal fun InviteDialog(rt: ChatRuntime, phone: String, savedName: String, recovery: Boolean, close: () -> Unit) {
-    val scope = rememberCoroutineScope(); val context = LocalContext.current
+    val scope = rememberSafeScope(rt); val context = LocalContext.current
     var name by remember { mutableStateOf(savedName) }; var pin by remember { mutableStateOf("") }; var link by remember { mutableStateOf<String?>(null) }; var problem by remember { mutableStateOf<String?>(null) }; var busy by remember { mutableStateOf(false) }
     fun share(whatsApp: Boolean) {
         rt.appLock.expectReturn = true
@@ -120,7 +120,7 @@ internal fun InviteDialog(rt: ChatRuntime, phone: String, savedName: String, rec
         text = {
             Column {
                 if (link != null) { Text("Ready. Send it only to $phone: whoever opens it first gets the account."); Spacer(Modifier.height(12.dp)); SelectionContainer { Text(link!!, style = MaterialTheme.typography.bodySmall) } }
-                else if (recovery) { Text("Use this for a lost phone or a forgotten PIN. When the link is used, their old phone is signed out. Make sure it is really them who asked, then enter YOUR PIN."); Spacer(Modifier.height(12.dp)); Field("Your PIN", pin, KeyboardType.NumberPassword, true) { pin = it } }
+                else if (recovery) { Text("Use this for a lost phone or a forgotten password. When the link is used, their old phone is signed out. Make sure it is really them who asked, then enter YOUR password."); Spacer(Modifier.height(12.dp)); PasswordField("Your password", pin) { pin = it } }
                 else { Text("An account is made for $phone. The link fills in the number and code by itself."); Spacer(Modifier.height(12.dp)); Field("Name", name, KeyboardType.Text) { name = it.take(60) } }
                 Problem(problem)
             }
@@ -139,13 +139,19 @@ private fun sendInvite(c: Context, phone: String, text: String, whatsApp: Boolea
 /** For people the admin allowed to invite: everyone with an account or an open invitation. */
 @Composable
 internal fun PeoplePage(rt: ChatRuntime, open: (String) -> Unit, back: () -> Unit) {
-    var list by remember { mutableStateOf<List<Person>?>(null) }; var problem by remember { mutableStateOf<String?>(null) }; var pick by remember { mutableStateOf<Person?>(null) }; var add by remember { mutableStateOf(false) }
-    LaunchedEffect(pick, add) { problem = attempt { list = rt.api.people() } }
+    var list by remember { mutableStateOf<List<Person>?>(null) }; var asked by remember { mutableStateOf<List<CodeRequest>>(emptyList()) }; val news by rt.asked.collectAsStateWithLifecycle(); val scope = rememberSafeScope(rt); var problem by remember { mutableStateOf<String?>(null) }; var pick by remember { mutableStateOf<Person?>(null) }; var add by remember { mutableStateOf(false) }
+    fun load() { scope.launch { problem = attempt { rt.api.people().let { (a, b) -> asked = a; list = b } } } }
+    LaunchedEffect(pick, add, news) { load() }
     if (add) { NewChatScreen(rt, { add = false }, open); return }
     SubPage("Invite people", back) { pad ->
         LazyColumn(Modifier.padding(pad).fillMaxSize()) {
             item("add") { ListItem({ Text("Invite someone new") }, Modifier.clickable { add = true }, supportingContent = { Text("Choose from contacts or enter a number") }, leadingContent = { Icon(Icons.Filled.Add, null) }) }
             problem?.let { item("p") { Text(it, Modifier.padding(16.dp), color = MaterialTheme.colorScheme.error) } }
+            if (asked.isNotEmpty()) item("rh") { Heading("Asked for a code") }
+            items(asked, { "r" + it.phone }) { r ->
+                ListItem({ Text(r.name.ifBlank { r.phone }) }, supportingContent = { Column { Text(r.phone + if (r.member) " · forgot password or new phone" else " · wants to join"); Row { TextButton({ pick = Person(r.phone, r.name.ifBlank { r.phone }, if (r.member) "active" else "pending") }) { Text("Approve") }; TextButton({ scope.launch { problem = attempt { rt.api.dismissRequest(r.phone) }; load() } }) { Text("Ignore") } } } }, leadingContent = { Avatar(r.name.ifBlank { "?" }, r.phone) })
+            }
+            item("ph") { Heading("People") }
             items(list.orEmpty(), { it.phone }) { p ->
                 ListItem({ Text(p.name) }, supportingContent = { Text(p.phone + when (p.status) { "pending" -> " · invited, not joined yet"; "disabled" -> " · switched off"; else -> "" }) }, leadingContent = { Avatar(p.name, p.phone) },
                     trailingContent = { if (p.status != "disabled") TextButton({ pick = p }) { Text("New link") } })
@@ -157,13 +163,13 @@ internal fun PeoplePage(rt: ChatRuntime, open: (String) -> Unit, back: () -> Uni
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun ContactSheet(rt: ChatRuntime, c: Chat, p: Profile?, close: () -> Unit, verify: () -> Unit) {
-    val known by rt.known.collectAsStateWithLifecycle(); val scope = rememberCoroutineScope(); var sure by remember { mutableStateOf(false) }; var problem by remember { mutableStateOf<String?>(null) }
+internal fun ContactSheet(rt: ChatRuntime, c: Chat, p: Profile?, close: () -> Unit, photo: () -> Unit, verify: () -> Unit) {
+    val known by rt.known.collectAsStateWithLifecycle(); val scope = rememberSafeScope(rt); var sure by remember { mutableStateOf(false) }; var problem by remember { mutableStateOf<String?>(null) }
     val clear = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent)
     ModalBottomSheet(close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 16.dp)) {
             Column(Modifier.fillMaxWidth().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                PersonPhoto(rt, c.name, c.peerId, c.avatar, 112.dp); Spacer(Modifier.height(12.dp))
+                Box(if (c.avatar != null) Modifier.clickable(onClickLabel = "Show photo", onClick = photo) else Modifier) { PersonPhoto(rt, c.name, c.peerId, c.avatar, 128.dp) }; Spacer(Modifier.height(12.dp))
                 Text(c.name, style = MaterialTheme.typography.titleLarge)
                 known[c.peerId]?.let { Text(it.phone, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 if (p != null && p.name != c.name) Text("~ ${p.name}", color = MaterialTheme.colorScheme.onSurfaceVariant)

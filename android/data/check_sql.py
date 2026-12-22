@@ -5,14 +5,14 @@ q = {name: sql for sql, name in re.findall(r'@Query\("((?:[^"\\]|\\.)*)"\)\s*(?:
 chats = re.search(r'@Query\("([^"]*archived = :archived[^"]*)"', src).group(1)
 db = sqlite3.connect('/tmp/perf.db' if len(sys.argv) > 1 else ':memory:')
 db.executescript('''
-create table chats(id text primary key not null, peerId text, name text, lastText text, lastAt int, pinnedAt int, archived int);
+create table chats(id text primary key not null, peerId text, name text, lastText text, lastAt int, pinnedAt int, archived int, hidden int default 0);
 create index c1 on chats(archived,lastAt);
 create table messages(row integer primary key autoincrement not null, id text not null, chatId text not null, senderId text, mine int, seq int, sortKey int not null, at int, state int, text text not null, replyTo text, files text, reactions text, edited int, deleted int, forwarded int, unreadable int);
 create unique index m1 on messages(id); create index m2 on messages(chatId,sortKey);
 create virtual table messages_fts using fts4(text, content=`messages`, tokenize=unicode61);
 create trigger t1 after insert on messages begin insert into messages_fts(docid,text) values(new.rowid,new.text); end;''')
 W = 'salam kal office mein milte hain order ready hai carton packing report bhej do theek shukriya'.split(); random.seed(1)
-db.executemany('insert into chats values(?,?,?,?,?,?,?)', [(f'c{i}', f'p{i}', f'Name {i}', 'x', i, i if i < 3 else None, int(i % 20 == 0)) for i in range(200)])
+db.executemany('insert into chats(id,peerId,name,lastText,lastAt,pinnedAt,archived) values(?,?,?,?,?,?,?)', [(f'c{i}', f'p{i}', f'Name {i}', 'x', i, i if i < 3 else None, int(i % 20 == 0)) for i in range(200)])
 n = 0
 for c in range(200):
     size = 50_000 if c == 0 else 754

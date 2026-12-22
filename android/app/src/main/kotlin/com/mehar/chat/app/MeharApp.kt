@@ -30,12 +30,13 @@ class MeharApp : Application() {
     override fun onCreate() {
         super.onCreate()
         val push = if (BuildConfig.FCM_PROJECT.isEmpty()) null else PushConfig(BuildConfig.FCM_PROJECT, BuildConfig.FCM_APP, BuildConfig.FCM_KEY, BuildConfig.FCM_SENDER)
-        ChatRuntime.start(this, ChatConfig(BuildConfig.SERVER_URL, OlmE2ee(), push))
+        ChatRuntime.start(this, ChatConfig(BuildConfig.SERVER_URL, OlmE2ee(), push, BuildConfig.VERSION_NAME))
     }
 }
 
 class MainActivity : ComponentActivity() {
     private var openChat by mutableStateOf<String?>(null)
+    private var page by mutableStateOf<String?>(null)
     private var invite by mutableStateOf<Invite?>(null)
     private val askNotify = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
     private val unlock = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { if (it.resultCode == RESULT_OK) locked = false }
@@ -51,13 +52,13 @@ class MainActivity : ComponentActivity() {
             MeharTheme(theme) {
                 val kept = rememberSaveableStateHolder() // the open chat is still open after unlocking
                 if (locked) LockScreen(::askUnlock)
-                else kept.SaveableStateProvider("app") { MeharChatApp(rt, openChat, { openChat = null }, invite, { invite = null }, theme) { theme = it; prefs.edit().putInt("theme", it.ordinal).apply() } }
+                else kept.SaveableStateProvider("app") { MeharChatApp(rt, openChat, { openChat = null }, page, invite, { invite = null }, theme) { theme = it; prefs.edit().putInt("theme", it.ordinal).apply() } }
             }
         }
     }
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); take(intent) }
     private fun take(i: Intent) {
-        openChat = i.getStringExtra(Notifications.EXTRA_CHAT) ?: openChat
+        openChat = i.getStringExtra(Notifications.EXTRA_CHAT) ?: openChat; page = i.getStringExtra(Notifications.EXTRA_PAGE)
         val u = i.data ?: return
         if (u.scheme != "meharchat" || u.host != "activate" || i.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
         val phone = normalizePhone("+" + u.getQueryParameter("p").orEmpty()); val code = u.getQueryParameter("c").orEmpty()

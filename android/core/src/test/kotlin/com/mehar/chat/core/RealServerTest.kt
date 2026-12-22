@@ -29,12 +29,18 @@ open class RealServerTest {
             if (net.loseNextReplyOf?.let { "$method $path".startsWith(it) } == true) { net.loseNextReplyOf = null; throw IOException("reply lost") }
             HttpReply(r.statusCode(), r.body())
         }, creds)
-        lateinit var engine: ChatEngine
+        lateinit var engine: ChatEngine; val files = HashMap<String, ByteArray>(); var uploads = 0
         suspend fun activate(code: String) { val a = crypto.createAccount(20); store.saveAccount(a.state); store.saveIdentity(a.identity); api.activate(phone, code, "739154", "Test", crypto.suite, a); store.saveAccount(crypto.markPublished(store.account()!!)); boot() }
-        fun boot() { engine = ChatEngine(creds.c!!.userId, api, store, crypto, onIncoming = { _, m -> incoming += m.text }) }
+        fun boot() { engine = ChatEngine(creds.c!!.userId, api, store, crypto, uploader = { f -> uploads++; put(api, creds, f.sha256, files.getValue(f.id)) }, onIncoming = { _, m -> incoming += m.text }) }
         suspend fun ok() = assertEquals(FlushResult.Done, engine.flush())
         suspend fun chatWith(p: Phone) = api.openChat(p.creds.c!!.userId).also { engine.refreshChats() }
         fun texts(c: String) = store.list(c).map { it.text }
+    }
+    /** What the app's uploader does, without Android. */
+    protected suspend fun put(api: Api, creds: MemoryCredentials, sha: String, bytes: ByteArray): String {
+        val id = api.createFile(bytes.size.toLong(), sha)
+        val r = client.send(HttpRequest.newBuilder(URI("$url/v1/attachments/$id")).method("PATCH", HttpRequest.BodyPublishers.ofByteArray(bytes)).header("authorization", "Bearer ${creds.c!!.accessToken}").header("upload-offset", "0").header("content-type", "application/octet-stream").build(), HttpResponse.BodyHandlers.ofString())
+        assertEquals(200, r.statusCode(), r.body()); return id
     }
     protected fun cli(vararg a: String): String {
         val p = ProcessBuilder(cli.split(" ") + a).redirectErrorStream(true).start(); val o = p.inputStream.bufferedReader().readText()
@@ -49,7 +55,7 @@ open class RealServerTest {
         val a = person(); val b = person(); val c = a.chatWith(b); cli("inviter", a.phone, "on")
         assertTrue(a.api.me().canInvite); assertFailsWith<ApiException> { b.api.people() }
         val i = a.api.invite("+9230" + a.phone.takeLast(8), "Naya"); val n = Phone(i.phone); n.activate(i.code.filter(Char::isLetterOrDigit))
-        assertEquals("active", a.api.people().first { it.phone == n.phone }.status)
+        assertEquals("active", a.api.people().second.first { it.phone == n.phone }.status)
         assertEquals("wrong_pin", assertFailsWith<ApiException> { a.api.recoveryInvite(n.phone, "111112") }.code); Phone(n.phone).activate(a.api.recoveryInvite(n.phone, "739154").code)
         b.api.updateMe(name = "Bilal", about = "Lahore", lastSeen = Audience.NOBODY, aboutVisible = Audience.CHATS, readReceipts = false)
         val me = b.api.me(); assertEquals(listOf<Any?>("Bilal", "Lahore", Audience.NOBODY, Audience.CHATS, false, null), listOf(me.name, me.about, me.lastSeen, me.aboutVisible, me.readReceipts, me.avatar))
@@ -57,6 +63,56 @@ open class RealServerTest {
         assertEquals(me.id, a.api.lookup(listOf(phoneHash(b.phone))).single().id)
         a.api.block(me.id, true); a.engine.refreshChats(); assertTrue(a.store.chat(c)!!.blocked); assertEquals("Bilal", a.api.blocked().single().second); assertEquals("", b.api.profile(a.creds.c!!.userId).about)
         a.api.block(me.id, false); a.engine.refreshChats(); assertFalse(a.store.chat(c)!!.blocked)
+    }
+
+    /** The three ways a blue tick used to be late or wrong. */
+    @Test fun readReceiptsAreNeitherLostNorEarly() = real {
+        val a = person(); val b = person(); val c = a.chatWith(b)
+        val one = a.engine.compose(c, "one"); a.ok()
+        // 1. The server knows about the message, this phone does not have it yet: opening the chat must not mark it as read.
+        b.engine.refreshChats(); assertEquals(1, b.store.chat(c)!!.lastSeq); b.engine.markRead(c); a.engine.sync(); assertEquals(MessageState.SENT, a.store.message(one)!!.state)
+        // 2. Arrived but not opened: delivered only.
+        b.engine.sync(); a.engine.sync(); assertEquals(MessageState.DELIVERED, a.store.message(one)!!.state); assertEquals(1, b.store.chat(c)!!.unread)
+        // 3. Opened without internet: remembered, and sent by the next round without any new message.
+        b.net.offline = true; assertFailsWith<IOException> { b.engine.markRead(c) }; assertEquals(0, b.store.chat(c)!!.unread); b.boot(); b.net.offline = false
+        b.engine.sendReads(); a.engine.sync(); assertEquals(MessageState.READ, a.store.message(one)!!.state)
+        val calls = b.net.calls; b.engine.sendReads(); b.engine.markRead(c); assertEquals(calls, b.net.calls) // nothing twice
+        // A reaction moves the server's counter but is not an unread message.
+        val two = a.engine.compose(c, "two"); a.ok(); b.engine.sync(); a.engine.react(one, "👍"); a.ok(); b.engine.sync(); assertEquals(1, b.store.chat(c)!!.unread); b.engine.markRead(c); assertEquals(0, b.store.chat(c)!!.unread)
+        a.engine.sync(); assertEquals(MessageState.READ, a.store.message(two)!!.state)
+        // Out of order: "delivered" after "read" changes nothing. Turned off: no blue tick for either side.
+        b.api.updateMe(readReceipts = false); val three = a.engine.compose(c, "three"); a.ok(); b.engine.sync(); b.engine.markRead(c); a.engine.sync(); assertEquals(MessageState.DELIVERED, a.store.message(three)!!.state)
+        assertNull(a.api.messageInfo(three).readAt); assertNotNull(a.api.messageInfo(two).readAt)
+    }
+
+    @Test fun mediaPlacesForwardAndDeletedChats() = real {
+        val a = person(); val b = person(); val d = person(); val c = a.chatWith(b); val plain = ByteArray(200_000) { (it * 7).toByte() }
+        val enc = java.io.ByteArrayOutputStream(); val s = FileCipher.encrypt(plain.inputStream(), enc); fun e(x: ByteArray) = java.util.Base64.getEncoder().encodeToString(x)
+        val f = FileRef("local-1", e(s.key), e(s.iv), e(s.sha256), "../../a\u202etxt.exe", "image/jpeg", plain.size.toLong(), thumb = "QUJD", width = 40, height = 30); a.files[f.id] = enc.toByteArray()
+        val id = a.engine.compose(c, "caption", files = listOf(f)); val text = a.engine.compose(c, "text goes first"); a.ok(); assertEquals(MessageState.SENT, a.store.message(text)!!.state); assertEquals(MessageState.PENDING, a.store.message(id)!!.state)
+        a.engine.uploadPending(); a.ok(); a.boot(); a.engine.uploadPending(); assertEquals(1, a.uploads); b.engine.sync()
+        val got = b.store.message(id)!!.files.single(); assertEquals("caption", b.store.message(id)!!.text); assertFalse('/' in got.name || '\u202e' in got.name); assertEquals(listOf<Any?>("QUJD", 40, FileKind.IMAGE), listOf(got.thumb, got.width, got.kind))
+        val url2 = "$url/v1/attachments/${got.id}"; fun load(p: Phone) = client.send(HttpRequest.newBuilder(URI(url2)).header("authorization", "Bearer ${p.creds.c!!.accessToken}").build(), HttpResponse.BodyHandlers.ofByteArray())
+        assertEquals(404, load(d).statusCode()) // not in this chat
+        val file = java.io.File.createTempFile("enc", null).apply { writeBytes(load(b).body()) }; val out = java.io.ByteArrayOutputStream(); fun u(x: String) = java.util.Base64.getDecoder().decode(x)
+        assertTrue(FileCipher.decrypt(file, FileSecret(u(got.key), u(got.iv), u(got.sha256)), out)); assertContentEquals(plain, out.toByteArray()); assertFalse(file.readBytes().contentEquals(plain))
+        // forwarded without a second upload; the third person can open it only now
+        val c2 = b.chatWith(d); val fw = b.engine.forward(id, c2); b.ok(); d.engine.sync(); assertTrue(d.store.message(fw)!!.forwarded); assertEquals(200, load(d).statusCode())
+        val p = a.engine.compose(c, "", place = Place(31.5204, 74.3587, "Lahore")); a.ok(); b.engine.sync(); assertEquals(Place(31.5204, 74.3587, "Lahore"), b.store.message(p)!!.place); assertEquals("📍 Location", b.store.chat(c)!!.lastText)
+        // delete chat: only mine, and a new message brings it back empty
+        b.api.updateChat(c, remove = true); b.engine.sync(); assertTrue(b.store.chat(c)!!.hidden); assertEquals(0, b.texts(c).size); a.engine.sync(); assertEquals(3, a.texts(c).size)
+        a.engine.compose(c, "phir se"); a.ok(); b.engine.sync(); assertFalse(b.store.chat(c)!!.hidden); assertEquals(listOf("phir se"), b.texts(c))
+        b.api.updateChat(c, unread = true); b.engine.sync(); assertTrue(b.store.chat(c)!!.markedUnread); b.engine.reading = c; b.engine.markRead(c); assertFalse(b.store.chat(c)!!.markedUnread)
+        a.engine.deleteForEveryone(id); b.engine.sync(); assertEquals(200, load(b).statusCode()) // b forwarded it, so b may still open it
+    }
+
+    @Test fun passwordOnANewPhone() = real {
+        val a = person(); val b = person(); val c = a.chatWith(b); a.api.changePassword("739154", "Lahore#2026"); assertEquals("wrong_pin", assertFailsWith<ApiException> { a.api.changePassword("739154", "Other#2026") }.code)
+        val n = Phone(a.phone); suspend fun login(pw: String) { val k = n.crypto.createAccount(20); n.store.saveAccount(k.state); n.store.saveIdentity(k.identity); n.api.loginNewPhone(n.phone, pw, "New", n.crypto.suite, k); n.store.saveAccount(n.crypto.markPublished(n.store.account()!!)); n.boot() }
+        assertEquals("invalid_login", assertFailsWith<ApiException> { login("wrong-one-1") }.code); login("Lahore#2026"); n.engine.refreshChats()
+        b.engine.refreshChats(); b.engine.compose(c, "dono par"); b.ok(); n.engine.sync(); a.engine.sync(); assertEquals(listOf("dono par"), n.texts(c)); assertEquals(listOf("dono par"), a.texts(c))
+        n.engine.markRead(c); a.engine.sync(); assertEquals(0, a.store.chat(c)!!.unread) // read on one phone, read on the other
+        n.api.requestCode("+923007770001", "Koi"); assertEquals(CodeStatus.INVALID, n.api.checkCode("+923007770001", "ABCDEFGHJKLM"))
     }
 
     @Test fun fullConversationWithTicks() = real {
