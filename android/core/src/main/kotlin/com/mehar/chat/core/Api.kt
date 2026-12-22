@@ -25,7 +25,16 @@ class SendReply(val seq: Long, val at: Long)
 class IncomingMessage(val id: String, val chatId: String, val senderId: String, val senderDeviceId: String, val seq: Long, val kind: String, val targetId: String?, val at: Long, val type: Int, val ciphertext: ByteArray)
 class ServerEvent(val seq: Long, val type: String, val payload: JsonObject)
 class SyncReply(val reset: Boolean, val cursor: Long, val more: Boolean, val events: List<ServerEvent>, val messages: List<IncomingMessage>)
-class RemoteChat(val id: String, val peerId: String, val name: String, val lastSeq: Long, val lastReadSeq: Long, val clearedSeq: Long, val pinnedAt: Long?, val archived: Boolean, val mutedUntil: Long?, val lastAt: Long?)
+class RemoteChat(val id: String, val peerId: String, val name: String, val lastSeq: Long, val lastReadSeq: Long, val clearedSeq: Long, val pinnedAt: Long?, val archived: Boolean, val mutedUntil: Long?, val lastAt: Long?, val avatar: String? = null, val blocked: Boolean = false)
+class FoundUser(val hash: String, val id: String, val name: String, val avatar: String?)
+data class Me(val id: String, val phone: String, val name: String, val about: String, val avatar: String?, val canInvite: Boolean, val lastSeen: Audience, val online: Audience, val photo: Audience, val aboutVisible: Audience, val readReceipts: Boolean)
+/** Who may see something. CHATS = people I have a chat with; the server does not know my phone contacts. */
+enum class Audience { EVERYONE, CHATS, NOBODY; val wire get() = name.lowercase() }
+/** [online] and [lastSeen] are null when the person hides them. */
+data class Profile(val id: String, val name: String, val about: String, val avatar: String?, val online: Boolean?, val lastSeen: Long?)
+/** [status]: pending = invited but never joined, active, disabled. */
+data class Person(val phone: String, val name: String, val status: String)
+class Invite(val phone: String, val code: String)
 class RemoteReceipt(val id: String, val seq: Long, val delivered: Boolean, val read: Boolean, val deleted: Boolean)
 
 /** Typed client for the MEHAR CHAT server. No Android types, so it runs in plain JVM tests and in other apps. */
@@ -74,13 +83,46 @@ class Api(private val http: HttpPort, private val creds: CredentialStore) {
     suspend fun logout() { call("POST", "/v1/auth/logout") }
     suspend fun pushToken(token: String) { call("PUT", "/v1/push-token", buildJsonObject { put("token", token) }) }
 
-    suspend fun lookup(hashes: List<ByteArray>): List<Triple<String, String, String>> =
-        call("POST", "/v1/contacts/lookup", buildJsonObject { putJsonArray("hashes") { hashes.forEach { add(b64(it)) } } }).list("users").map { Triple(it.need("hash"), it.need("id"), it.need("displayName")) }
+    suspend fun me() = call("GET", "/v1/me").let { o ->
+        fun who(k: String) = Audience.entries.firstOrNull { it.wire == o.str(k) } ?: Audience.EVERYONE
+        Me(o.need("id"), o.need("phone"), o.need("displayName"), o.str("about").orEmpty(), o.str("avatar"), o.bool("canInvite"), who("lastSeenVisible"), who("onlineVisible"), who("profileVisible"), who("aboutVisible"), o.bool("readReceipts"))
+    }
+    /** Null values are left unchanged. */
+    suspend fun updateMe(name: String? = null, about: String? = null, lastSeen: Audience? = null, online: Audience? = null, photo: Audience? = null, aboutVisible: Audience? = null, readReceipts: Boolean? = null) {
+        call("PATCH", "/v1/me", buildJsonObject {
+            name?.let { put("displayName", it) }; about?.let { put("about", it) }; lastSeen?.let { put("lastSeenVisible", it.wire) }; online?.let { put("onlineVisible", it.wire) }
+            photo?.let { put("profileVisible", it.wire) }; aboutVisible?.let { put("aboutVisible", it.wire) }; readReceipts?.let { put("readReceipts", it) }
+        })
+    }
+    suspend fun profile(userId: String) = call("GET", "/v1/users/$userId").let { o ->
+        val p = o["presence"] as? JsonObject
+        Profile(userId, o.need("displayName"), o.str("about").orEmpty(), o.str("avatar"), (p?.get("online") as? JsonPrimitive)?.booleanOrNull, p?.time("lastSeenAt"))
+    }
+    suspend fun blocked() = call("GET", "/v1/blocks").list("users").map { it.need("id") to it.need("displayName") }
+    suspend fun block(userId: String, on: Boolean) { call(if (on) "PUT" else "DELETE", "/v1/blocks/$userId") }
+
+    /** Only for people the admin allowed to invite. */
+    suspend fun people() = call("GET", "/v1/invites").list("people").map { Person(it.need("phone"), it.need("name"), it.need("status")) }
+    suspend fun invite(phone: String, name: String) = call("POST", "/v1/invites", buildJsonObject { put("phone", phone); put("name", name) }).let { Invite(phone, it.need("code")) }
+    suspend fun recoveryInvite(phone: String, myPin: String) = call("POST", "/v1/invites/recovery", buildJsonObject { put("phone", phone); put("pin", myPin) }).let { Invite(phone, it.need("code")) }
+
+    /** For requests that are not JSON (photos). [block] gets the token and returns the status with its result. */
+    suspend fun <T> withToken(block: suspend (String) -> Pair<Int, T>): T {
+        val c = creds.load() ?: throw SignedOut()
+        var r = block(c.accessToken)
+        if (r.first == 401) r = block(renew(c.accessToken).accessToken)
+        if (r.first >= 500) throw IOException("server ${r.first}")
+        if (r.first !in 200..299) throw ApiException(r.first, "refused")
+        return r.second
+    }
+
+    suspend fun lookup(hashes: List<ByteArray>): List<FoundUser> =
+        call("POST", "/v1/contacts/lookup", buildJsonObject { putJsonArray("hashes") { hashes.forEach { add(b64(it)) } } }).list("users").map { FoundUser(it.need("hash"), it.need("id"), it.need("displayName"), it.str("avatar")) }
 
     suspend fun openChat(userId: String) = call("POST", "/v1/conversations", buildJsonObject { put("userId", userId) }).need("id")
     suspend fun chats() = call("GET", "/v1/conversations").list("conversations").map {
         RemoteChat(it.need("id"), it.need("peerId"), it.need("peerName"), it.long("lastSeq") ?: 0, it.long("lastReadSeq") ?: 0, it.long("clearedSeq") ?: 0,
-            it.time("pinnedAt"), it.bool("archived"), it.time("mutedUntil"), it.time("lastMessageAt"))
+            it.time("pinnedAt"), it.bool("archived"), it.time("mutedUntil"), it.time("lastMessageAt"), it.str("avatar"), it.bool("blocked"))
     }
     suspend fun receipts(chatId: String, before: Long, limit: Int = 200) =
         call("GET", "/v1/conversations/$chatId/messages?before=$before&limit=$limit").list("messages").map {

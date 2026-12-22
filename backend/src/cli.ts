@@ -1,3 +1,7 @@
+import { createWriteStream } from 'node:fs';
+import { mkdir, open, rename, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { pipeline } from 'node:stream/promises';
 import { createInterface } from 'node:readline/promises';
 import { Admin, type Role } from './admin.js';
 import { Auth } from './auth.js';
@@ -11,6 +15,8 @@ const HELP = `mehar-chat admin (run on the VPS)
   create-admin <username> <role>       role: owner | operator | viewer (asks for the password)
   create-user <phone> <name...>        prints a one-time activation code
   code <phone> activate|new_device|recovery
+  inviter <phone> on|off               may invite people from inside the app
+  publish-app < app.apk                puts the APK behind the 'Install the app' button of invitations
   users | devices <phone> | logs
   disable <phone> | enable <phone>
   revoke-device <phone> <deviceId>
@@ -31,6 +37,15 @@ try {
   else if (cmd === 'code') {
     if (!['activate', 'new_device', 'recovery'].includes(arg(b))) throw new ApiError(400, 'bad_purpose');
     console.log(await admin.issueCode(await admin.userIdByPhone(arg(a)), b as 'activate', 'cli'));
+  } else if (cmd === 'inviter') {
+    if (b !== 'on' && b !== 'off') throw new ApiError(400, 'say on or off');
+    await admin.setInviter(await admin.userIdByPhone(arg(a)), b === 'on', 'cli'); console.log('done');
+  } else if (cmd === 'publish-app') {
+    const dir = join(cfg.DATA_DIR, 'public'), tmp = join(dir, 'new.apk'); await mkdir(dir, { recursive: true });
+    await pipeline(process.stdin, createWriteStream(tmp, { mode: 0o600 }));
+    const f = await open(tmp), head = Buffer.alloc(4); const { size } = await f.stat(); await f.read(head, 0, 4, 0); await f.close();
+    if (head.toString('latin1') !== 'PK\x03\x04' || size < 1_000_000) { await rm(tmp); throw new ApiError(400, 'this is not an APK file'); }
+    await rename(tmp, join(dir, 'mehar-chat.apk')); console.log(`published, ${(size / 1e6).toFixed(1)} MB: open /app on the server address to check`);
   } else if (cmd === 'users') console.table(await admin.users());
   else if (cmd === 'devices') console.table(await admin.devices(await admin.userIdByPhone(arg(a))));
   else if (cmd === 'logs') console.table(await admin.logs(50));

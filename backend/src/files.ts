@@ -20,7 +20,7 @@ export class Files {
   private busy = new Set<string>();
   constructor(private db: Db, private cfg: Config) {}
   path(rel: string) { return join(this.cfg.DATA_DIR, rel); }
-  async init() { for (const d of ['files', 'partial', 'avatars']) await mkdir(this.path(d), { recursive: true, mode: 0o700 }); }
+  async init() { for (const d of ['files', 'partial', 'avatars', 'public']) await mkdir(this.path(d), { recursive: true, mode: 0o700 }); }
   async remove(rels: string[]) { for (const r of rels) await rm(this.path(r), { force: true }); }
 
   async create(p: Principal, size: number, sha: Buffer) {

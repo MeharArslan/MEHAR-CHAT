@@ -19,6 +19,11 @@ export const readSchema = z.object({ conversationId: z.uuid(), upToSeq: z.number
 export const NOT_BLOCKED = (a: string, b: string) =>
   `NOT EXISTS (SELECT 1 FROM blocked_users b WHERE (b.blocker_id = ${a} AND b.blocked_id = ${b}) OR (b.blocker_id = ${b} AND b.blocked_id = ${a}))`;
 
+/** True when `viewer` may see something of user u whose setting is `level`. u.id and viewer are SQL expressions. */
+export const MAY_SEE = (level: string, viewer: string) =>
+  `(u.id = ${viewer} OR (${NOT_BLOCKED('u.id', viewer)} AND (${level} = 'everyone' OR (${level} = 'chats'
+     AND EXISTS (SELECT 1 FROM conversations k WHERE k.user_a = least(u.id, ${viewer}) AND k.user_b = greatest(u.id, ${viewer}))))))`;
+
 const envelopeSql = `SELECT m.id, m.conversation_id AS "conversationId", m.sender_id AS "senderId", sd.id AS "senderDeviceId", sd.device_number AS "senderDeviceNumber",
     m.seq, m.kind, m.target_id AS "targetId", m.created_at AS "createdAt", e.type, encode(e.ciphertext, 'base64') AS ciphertext, e.device_id AS "deviceId"
   FROM message_envelopes e JOIN messages m ON m.id = e.message_id JOIN devices sd ON sd.id = m.sender_device`;
@@ -165,12 +170,14 @@ export class Messages {
   async list(p: Principal) {
     return this.db.rows(
       `SELECT c.id, c.last_seq AS "lastSeq", me.last_read_seq AS "lastReadSeq", me.cleared_seq AS "clearedSeq", me.pinned_at AS "pinnedAt", me.archived,
-         me.muted_until AS "mutedUntil", peer.id AS "peerId", peer.display_name AS "peerName", peer.status = 'deleted' AS "peerDeleted",
+         me.muted_until AS "mutedUntil", u.id AS "peerId", u.display_name AS "peerName", u.status = 'deleted' AS "peerDeleted",
+         CASE WHEN ${MAY_SEE('s.profile_visible', '$1::uuid')} THEN u.avatar_file END AS avatar,
+         EXISTS (SELECT 1 FROM blocked_users b WHERE b.blocker_id = $1 AND b.blocked_id = u.id) AS blocked,
          (SELECT max(m.created_at) FROM messages m WHERE m.conversation_id = c.id AND m.seq = c.last_seq) AS "lastMessageAt",
          (SELECT count(*)::int FROM messages m WHERE m.conversation_id = c.id AND m.seq > greatest(me.last_read_seq, me.cleared_seq)
             AND m.sender_id <> $1 AND m.kind = 'message' AND m.deleted_at IS NULL) AS unread
        FROM conversation_members me JOIN conversations c ON c.id = me.conversation_id
-       JOIN users peer ON peer.id = CASE WHEN c.user_a = $1 THEN c.user_b ELSE c.user_a END
+       JOIN users u ON u.id = CASE WHEN c.user_a = $1 THEN c.user_b ELSE c.user_a END LEFT JOIN user_settings s ON s.user_id = u.id
        WHERE me.user_id = $1 ORDER BY me.pinned_at DESC NULLS LAST, "lastMessageAt" DESC NULLS LAST`, [p.userId]);
   }
 

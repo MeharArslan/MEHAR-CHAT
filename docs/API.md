@@ -67,3 +67,18 @@ Events carrying `seq` are also in `/v1/sync`. If a `seq` is skipped, call sync.
 
 ## Admin (127.0.0.1 only)
 `POST /admin/login`, then: `GET /admin/users`, `GET /admin/users/:id/devices`, `GET /admin/logs` (viewer); `POST /admin/users`, `POST /admin/users/:id/code`, `.../disable`, `.../enable`, `DELETE /admin/users/:id/devices/:device` (operator); `DELETE /admin/users/:id`, `POST /admin/admins` (owner).
+
+## Invitations and privacy (0.4.0)
+
+| Call | Who | What |
+|---|---|---|
+| `GET /v1/me` | everyone | now also `avatar` (ID that changes with the photo), `canInvite`, `aboutVisible` |
+| `PATCH /v1/me` | everyone | also `aboutVisible`: `everyone`, `chats`, `nobody` |
+| `GET /v1/users/:id`, `GET /v1/conversations`, `POST /v1/contacts/lookup` | everyone | `avatar` is null when the photo is hidden from the caller; conversations also have `blocked` |
+| `GET /v1/invites` | inviters | everyone with an account or an open invitation |
+| `POST /v1/invites` `{phone,name}` | inviters | makes the account if needed and returns a one-time code; 409 `already_joined` for active accounts |
+| `POST /v1/invites/recovery` `{phone,pin}` | inviters | one-time code for a lost phone or PIN; needs the inviter's own PIN |
+| `GET /i` | public | invitation page; number and code are after `#`, so the server never sees them |
+| `GET /app` | public | the APK put there with `mehar-chat publish-app < app.apk` |
+
+An inviter is chosen on the server: `mehar-chat inviter <phone> on|off`.

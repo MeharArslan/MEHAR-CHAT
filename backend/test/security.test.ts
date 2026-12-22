@@ -204,3 +204,44 @@ describe('push and logs', () => {
     } finally { process.stdout.write = orig; process.env.LOG_SILENT = '1'; }
   });
 });
+
+describe('invitations and privacy', () => {
+  it('an allowed user invites from the app; others cannot', async () => {
+    const { a, b } = await setup();
+    expect((await a.call('POST', '/v1/invites', { phone: '03005550001', name: 'Naya' })).status).toBe(403);
+    expect((await a.call('GET', '/v1/invites')).status).toBe(403);
+    await w.srv.admin.setInviter(a.userId, true, 't');
+    expect((await a.call('GET', '/v1/me')).body.canInvite).toBe(true);
+    const one = await a.call('POST', '/v1/invites', { phone: '03005550001', name: 'Naya' }); expect(one.status).toBe(201);
+    const two = await a.call('POST', '/v1/invites', { phone: '+923005550001', name: 'Naya' }); expect(two.body.code).not.toBe(one.body.code);
+    const n = new Phone(w, '+923005550001');
+    expect((await n.activateRaw(one.body.code)).status).toBe(401); // the older link stopped working
+    await n.activate(two.body.code);
+    expect((await a.call('POST', '/v1/invites', { phone: n.phone, name: 'x' })).body.error).toBe('already_joined'); // cannot be used to take over an account
+    expect((await a.call('GET', '/v1/invites')).body.people.map((p: any) => p.status)).toEqual(['active', 'active']);
+    expect((await a.call('POST', '/v1/invites/recovery', { phone: n.phone, pin: '000999' })).status).toBe(403);
+    expect((await b.call('POST', '/v1/invites/recovery', { phone: n.phone, pin: PIN })).status).toBe(403);
+    const rec = await a.call('POST', '/v1/invites/recovery', { phone: n.phone, pin: PIN });
+    const n2 = new Phone(w, n.phone); await n2.activate(rec.body.code, '846205'); expect((await n.call('GET', '/v1/me')).status).toBe(401);
+    expect((await a.call('POST', '/v1/invites/recovery', { phone: a.phone, pin: PIN })).body.error).toBe('cannot_recover_self');
+  });
+  it('photo and about have separate privacy, everywhere they are shown', async () => {
+    const { a, b } = await setup(), x = await w.user('+923001110003', 'Chand'), png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10]), Buffer.alloc(50)]);
+    await a.call('PUT', '/v1/me/avatar', png, { 'content-type': 'image/png' }); await a.call('PATCH', '/v1/me', { about: 'Lahore', profileVisible: 'chats', aboutVisible: 'nobody' });
+    const h = createHash('sha256').update(a.phone).digest('base64'), look = async (p: Phone) => (await p.call('POST', '/v1/contacts/lookup', { hashes: [h] })).body.users[0].avatar;
+    expect(await look(b)).toBeTruthy(); expect(await look(x)).toBeNull(); expect((await x.call('GET', `/v1/users/${a.userId}/avatar`)).status).toBe(404);
+    expect((await b.call('GET', '/v1/conversations')).body.conversations[0]).toMatchObject({ avatar: expect.any(String), blocked: false });
+    expect((await b.call('GET', `/v1/users/${a.userId}`)).body.about).toBe('');
+    await a.call('PATCH', '/v1/me', { aboutVisible: 'everyone', profileVisible: 'nobody' });
+    expect((await x.call('GET', `/v1/users/${a.userId}`)).body).toMatchObject({ about: 'Lahore', avatar: null }); expect((await a.call('GET', '/v1/me')).body.avatar).toBeTruthy();
+    await a.call('PATCH', '/v1/me', { profileVisible: 'everyone' }); await a.call('PUT', `/v1/blocks/${b.userId}`);
+    expect(await look(b)).toBeNull(); expect((await b.call('GET', '/v1/conversations')).body.conversations[0].avatar).toBeNull(); expect((await a.call('GET', '/v1/conversations')).body.conversations[0].blocked).toBe(true);
+  });
+  it('the invitation page is static and runs only its own script; the app download works when present', async () => {
+    const { a } = await setup(); a.token = '';
+    const p = await fetch(w.url + '/i'), html = await p.text(), script = /<script>([\s\S]*)<\/script>/.exec(html)![1]!;
+    expect(p.headers.get('content-security-policy')).toContain(`'sha256-${createHash('sha256').update(script).digest('base64')}'`); expect(html).toContain('Open invitation');
+    expect((await a.call('GET', '/app')).status).toBe(404); writeFileSync(join(w.cfg.DATA_DIR, 'public/mehar-chat.apk'), 'APK');
+    const d = await a.call('GET', '/app'); expect([d.status, d.raw.toString()]).toEqual([200, 'APK']);
+  });
+});

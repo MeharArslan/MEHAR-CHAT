@@ -359,7 +359,7 @@ class ChatEngine(
             store.atomically {
                 for (r in remote) {
                     val c = store.chat(r.id) ?: Chat(r.id, r.peerId, r.name, lastAt = r.lastAt ?: 0)
-                    store.saveChat(c.copy(name = r.name, lastSeq = maxOf(c.lastSeq, r.lastSeq), clearedSeq = r.clearedSeq, pinnedAt = r.pinnedAt, archived = r.archived, mutedUntil = r.mutedUntil).readUpTo(r.lastReadSeq))
+                    store.saveChat(c.copy(name = r.name, lastSeq = maxOf(c.lastSeq, r.lastSeq), clearedSeq = r.clearedSeq, pinnedAt = r.pinnedAt, archived = r.archived, mutedUntil = r.mutedUntil, avatar = r.avatar, blocked = r.blocked).readUpTo(r.lastReadSeq))
                 }
             }
         }

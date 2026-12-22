@@ -51,6 +51,10 @@ data class Chat(
     val securityNotice: Boolean = false,
     /** Set when a person you had verified gets a new key. Nothing is sent to them until you accept it. */
     val hold: Boolean = false,
+    /** Changes whenever the person changes the photo. Null = none, or not shown to me. */
+    val avatar: String? = null,
+    /** I blocked this person. */
+    val blocked: Boolean = false,
 )
 
 const val PENDING_SORT_BASE = 1L shl 50

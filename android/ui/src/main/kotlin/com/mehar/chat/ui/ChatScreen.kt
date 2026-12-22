@@ -48,12 +48,15 @@ fun ChatScreen(rt: ChatRuntime, chatId: String, me: String, back: () -> Unit) {
     val rows = remember(chatId) { rt.messages(chatId) }.collectAsLazyPagingItems()
     val online by rt.online.collectAsStateWithLifecycle(); val typing by rt.typing.collectAsStateWithLifecycle()
     val list = rememberLazyListState(); val snack = remember { SnackbarHostState() }; val clip = LocalClipboardManager.current
-    var verify by remember { mutableStateOf(false) }
+    var verify by remember { mutableStateOf(false) }; var info by remember { mutableStateOf(false) }
+    val connection by rt.connections.collectAsStateWithLifecycle(); var peer by remember(chatId) { mutableStateOf<Profile?>(null) }
     var picked by remember { mutableStateOf<Message?>(null) }
     var reply by remember { mutableStateOf<Message?>(null) }; var editing by remember { mutableStateOf<Message?>(null) }
     var text by remember(chatId) { mutableStateOf<String?>(null) }
     val c = chat
 
+    // Loaded again on each connection and when the person goes offline, for "last seen".
+    LaunchedEffect(c?.peerId, connection, c?.peerId in online) { if (c != null && connection > 0) try { peer = rt.profile(c.peerId) } catch (_: IOException) {} catch (_: ApiException) { peer = null } catch (_: SignedOut) {} }
     LaunchedEffect(c?.id) { if (c != null && text == null) text = c.draft }
     LaunchedEffect(text) { val t = text ?: return@LaunchedEffect; if (editing == null) { delay(400); rt.saveDraft(chatId, t) } }
     LifecycleResumeEffect(chatId) { rt.openChatId = chatId; onPauseOrDispose { rt.openChatId = null } }
@@ -74,14 +77,14 @@ fun ChatScreen(rt: ChatRuntime, chatId: String, me: String, back: () -> Unit) {
             TopAppBar(
                 navigationIcon = { IconButton(back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
                 title = {
-                    if (c != null) Row(Modifier.clickable(onClickLabel = "Verify security key") { verify = true }, verticalAlignment = Alignment.CenterVertically) {
-                        Avatar(c.name, c.peerId, 40.dp); Spacer(Modifier.width(12.dp))
+                    if (c != null) Row(Modifier.clickable(onClickLabel = "Contact info") { info = true }, verticalAlignment = Alignment.CenterVertically) {
+                        PersonPhoto(rt, c.name, c.peerId, c.avatar, 40.dp); Spacer(Modifier.width(12.dp))
                         Column {
                             Text(c.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             val until = typing[chatId] ?: 0; var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
                             LaunchedEffect(until) { now = System.currentTimeMillis(); delay((until - now).coerceAtLeast(0)); now = System.currentTimeMillis() }
-                            val status = when { until > now -> "typing…"; c.peerId in online -> "online"; else -> null }
-                            if (status != null) Text(status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                            val status = when { until > now -> "typing…"; c.peerId in online -> "online"; else -> peer?.lastSeen?.let(::lastSeenText) }
+                            if (status != null) Text(status, style = MaterialTheme.typography.bodySmall, maxLines = 1, color = if (status.startsWith("last")) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary)
                         }
                     }
                 },
@@ -111,7 +114,8 @@ fun ChatScreen(rt: ChatRuntime, chatId: String, me: String, back: () -> Unit) {
                     IconButton({ if (editing != null) text = c?.draft.orEmpty(); editing = null; reply = null }) { Icon(Icons.Filled.Close, "Cancel") }
                 }
             }
-            Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.Bottom) {
+            if (c?.blocked == true) TextButton({ scope.launch { try { rt.block(c.peerId, false) } catch (e: IOException) { snack.showSnackbar(explain(e)) } catch (e: ApiException) { snack.showSnackbar(explain(e)) } } }, Modifier.fillMaxWidth().padding(8.dp)) { Text("You blocked ${c.name}. Tap to unblock.") }
+            else Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.Bottom) {
                 TextField(text.orEmpty(), { text = it; typed = true }, Modifier.weight(1f), placeholder = { Text("Message") }, maxLines = 6, shape = RoundedCornerShape(24.dp),
                     colors = TextFieldDefaults.colors(focusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent, unfocusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent))
                 Spacer(Modifier.width(8.dp))
@@ -123,6 +127,7 @@ fun ChatScreen(rt: ChatRuntime, chatId: String, me: String, back: () -> Unit) {
         }
     }
 
+    if (info && c != null) ContactSheet(rt, c, peer, { info = false }) { info = false; verify = true }
     if (verify && c != null) VerifySheet(rt, chatId, c.name) { verify = false }
     picked?.let { m ->
         val done = { picked = null }

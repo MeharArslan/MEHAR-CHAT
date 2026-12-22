@@ -45,6 +45,20 @@ open class RealServerTest {
     protected suspend fun person(): Phone { val num = "+9231" + (n++).toString().padStart(8, '0').takeLast(8); return Phone(num).apply { activate(code(cli("create-user", num, "Test"))) } }
     protected fun real(block: suspend () -> Unit) { if (url == null) { println("SKIPPED: no server"); return }; runBlocking { block() } }
 
+    @Test fun invitesProfilePrivacyAndBlocking() = real {
+        val a = person(); val b = person(); val c = a.chatWith(b); cli("inviter", a.phone, "on")
+        assertTrue(a.api.me().canInvite); assertFailsWith<ApiException> { b.api.people() }
+        val i = a.api.invite("+9230" + a.phone.takeLast(8), "Naya"); val n = Phone(i.phone); n.activate(i.code.filter(Char::isLetterOrDigit))
+        assertEquals("active", a.api.people().first { it.phone == n.phone }.status)
+        assertEquals("wrong_pin", assertFailsWith<ApiException> { a.api.recoveryInvite(n.phone, "111112") }.code); Phone(n.phone).activate(a.api.recoveryInvite(n.phone, "739154").code)
+        b.api.updateMe(name = "Bilal", about = "Lahore", lastSeen = Audience.NOBODY, aboutVisible = Audience.CHATS, readReceipts = false)
+        val me = b.api.me(); assertEquals(listOf<Any?>("Bilal", "Lahore", Audience.NOBODY, Audience.CHATS, false, null), listOf(me.name, me.about, me.lastSeen, me.aboutVisible, me.readReceipts, me.avatar))
+        a.api.profile(me.id).let { assertEquals("Lahore", it.about); assertNull(it.lastSeen); assertEquals(false, it.online) }
+        assertEquals(me.id, a.api.lookup(listOf(phoneHash(b.phone))).single().id)
+        a.api.block(me.id, true); a.engine.refreshChats(); assertTrue(a.store.chat(c)!!.blocked); assertEquals("Bilal", a.api.blocked().single().second); assertEquals("", b.api.profile(a.creds.c!!.userId).about)
+        a.api.block(me.id, false); a.engine.refreshChats(); assertFalse(a.store.chat(c)!!.blocked)
+    }
+
     @Test fun fullConversationWithTicks() = real {
         val a = person(); val b = person(); val c = a.chatWith(b)
         val id = a.engine.compose(c, "Salam"); a.ok()

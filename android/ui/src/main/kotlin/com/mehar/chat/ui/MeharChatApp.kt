@@ -34,16 +34,22 @@ import java.io.IOException
 
 /** The whole messenger as one composable. [openChat] comes from a tapped notification. */
 @Composable
-fun MeharChatApp(rt: ChatRuntime, openChat: String?, onOpened: () -> Unit, theme: ThemeChoice, setTheme: (ThemeChoice) -> Unit) {
+fun MeharChatApp(rt: ChatRuntime, openChat: String?, onOpened: () -> Unit, invite: Invite?, onInviteUsed: () -> Unit, theme: ThemeChoice, setTheme: (ThemeChoice) -> Unit) {
     val login by rt.login.collectAsStateWithLifecycle()
     var chat by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(openChat, login) { if (openChat != null && login is Login.In) { chat = openChat; onOpened() } }
     when (val l = login) {
         Login.Loading -> Surface(Modifier.fillMaxSize()) {}
-        Login.Out -> if (rt.ready) Activation(rt) else NotReady(rt)
-        is Login.NeedsPin -> PinLogin(rt, l.phone)
+        Login.Out -> if (rt.ready) Activation(rt, null, invite, onInviteUsed) else NotReady(rt)
+        is Login.NeedsPin -> {
+            var recover by rememberSaveable { mutableStateOf(false) }
+            val mine = invite?.takeIf { it.phone == l.phone }
+            if (recover || mine != null) Activation(rt, l.phone, mine) { onInviteUsed(); recover = false }
+            else PinLogin(rt, l.phone, if (invite == null) null else "The invitation you opened is for another number. This phone already belongs to ${l.phone}.") { onInviteUsed(); recover = true }
+        }
         is Login.In -> chat?.let { ChatScreen(rt, it, l.userId) { chat = null } } ?: Home(rt, theme, setTheme) { chat = it }
     }
+    if (invite != null && login is Login.In) AlertDialog(onInviteUsed, { TextButton(onInviteUsed) { Text("OK") } }, title = { Text("You are already signed in") }, text = { Text("Invitations are for phones without an account. This one was not used.") })
 }
 
 @Composable
@@ -59,10 +65,15 @@ private fun Page(title: String, text: String, content: @Composable ColumnScope.(
 private fun NotReady(rt: ChatRuntime) = Page("MEHAR CHAT is not set up yet",
     listOfNotNull("This build has no encryption library.".takeIf { rt.config.crypto === EncryptionNotApproved }, "The server address has not been set.".takeIf { rt.config.serverUrl.isEmpty() }).joinToString("\n") + "\n\nMessages are never sent without encryption, so accounts cannot be activated in this build.")
 
-private fun explain(e: Exception) = when {
+internal fun explain(e: Exception) = when {
     e is IOException -> "No connection to the server. Check your internet and try again."
     e is ApiException && e.code == "weak_pin" -> "Choose a stronger PIN: at least 6 digits, not 123456 or 111111."
-    e is ApiException && e.code == "invalid_activation" -> "The number, code or PIN is not right, or the code has expired."
+    e is ApiException && e.code == "invalid_activation" -> "This code is wrong, already used or expired. Ask for a new invitation."
+    e is ApiException && e.code == "other_account_here" -> "This phone already has another account."
+    e is ApiException && e.code == "already_joined" -> "This person already has an account."
+    e is ApiException && e.code == "wrong_pin" -> "Wrong PIN."
+    e is ApiException && e.code == "user_disabled" -> "This account is switched off."
+    e is ApiException && e.code == "daily_lookup_limit" -> "Contacts were checked too often today. Try again tomorrow."
     e is ApiException && e.code == "invalid_login" -> "Wrong PIN."
     e is ApiException && e.code == "invalid_phone" -> "Enter a complete mobile number."
     e is ApiException && e.status == 429 -> "Too many tries. Wait " + ((e.retryAfterMs ?: 60_000) / 60_000 + 1) + " minutes."
@@ -70,41 +81,50 @@ private fun explain(e: Exception) = when {
     else -> "Something went wrong. Try again."
 }
 
+/** [fixed] = the account whose messages are on this phone; it can only be activated again with a recovery code. */
 @Composable
-private fun Activation(rt: ChatRuntime) {
-    var phone by rememberSaveable { mutableStateOf("") }; var code by rememberSaveable { mutableStateOf("") }; var pin by remember { mutableStateOf("") }; var again by remember { mutableStateOf("") }
+private fun Activation(rt: ChatRuntime, fixed: String?, invite: Invite?, cancel: () -> Unit) {
+    var phone by rememberSaveable { mutableStateOf(fixed.orEmpty()) }; var code by rememberSaveable { mutableStateOf("") }; var pin by remember { mutableStateOf("") }; var again by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }; var busy by remember { mutableStateOf(false) }; val scope = rememberCoroutineScope()
-    Page("Activate your account", "Use the mobile number and one-time code your admin gave you, then choose a PIN.") {
-        Field("Mobile number", phone, KeyboardType.Phone) { phone = it }; Field("Activation code", code, KeyboardType.Text) { code = it.uppercase() }
+    val number = invite?.phone ?: phone; val secret = invite?.code ?: code
+    Page(if (invite != null) "Welcome to MEHAR CHAT" else "Activate your account",
+        if (invite != null) "Your number is ${invite.phone}. Choose a PIN to finish. You will need it if you log out." else if (fixed != null) "Enter the recovery code for $fixed, then choose a new PIN. Messages on this phone stay." else "Open the invitation link you were sent, or enter your number and code here.") {
+        if (invite == null) { if (fixed == null) Field("Mobile number", phone, KeyboardType.Phone) { phone = it }; Field("Activation code", code, KeyboardType.Text) { code = it.uppercase() } }
         Field("New PIN", pin, KeyboardType.NumberPassword, true) { pin = it }; Field("PIN again", again, KeyboardType.NumberPassword, true) { again = it }
         Problem(error)
         Button({
-            error = when { normalizePhone(phone) == null -> "Enter a complete mobile number."; pin != again -> "The two PINs are different."; else -> null }
-            if (error == null) { busy = true; scope.launch { try { rt.activate(normalizePhone(phone)!!, code, pin) } catch (e: Exception) { if (e is kotlinx.coroutines.CancellationException) throw e; error = explain(e) } finally { busy = false } } }
-        }, Modifier.fillMaxWidth().height(52.dp), enabled = !busy && phone.isNotBlank() && code.isNotBlank() && pin.length >= 6) { Text(if (busy) "Activating…" else "Activate") }
+            val e164 = normalizePhone(number)
+            error = when { e164 == null -> "Enter a complete mobile number."; pin != again -> "The two PINs are different."; else -> null }
+            if (error == null) { busy = true; scope.launch { try { rt.activate(e164!!, secret, pin); cancel() } catch (e: Exception) { if (e is kotlinx.coroutines.CancellationException) throw e; error = explain(e) } finally { busy = false } } }
+        }, Modifier.fillMaxWidth().height(52.dp), enabled = !busy && number.isNotBlank() && secret.isNotBlank() && pin.length >= 6) { Text(if (busy) "Activating…" else "Activate") }
+        if (invite != null || fixed != null) TextButton(cancel, Modifier.fillMaxWidth(), enabled = !busy) { Text(if (fixed != null) "Back" else "Enter a code by hand") }
     }
 }
 
 @Composable
-private fun PinLogin(rt: ChatRuntime, phone: String) {
+private fun PinLogin(rt: ChatRuntime, phone: String, note: String?, recover: () -> Unit) {
     var pin by remember { mutableStateOf("") }; var error by remember { mutableStateOf<String?>(null) }; var busy by remember { mutableStateOf(false) }; val scope = rememberCoroutineScope()
-    Page("Welcome back", "Enter your PIN for $phone. Forgot it? Ask your admin for a recovery code.") {
+    Page("Welcome back", "Enter your PIN for $phone.") {
+        Problem(note)
         Field("PIN", pin, KeyboardType.NumberPassword, true) { pin = it }; Problem(error)
         Button({ busy = true; error = null; scope.launch { try { rt.loginWithPin(pin) } catch (e: Exception) { if (e is kotlinx.coroutines.CancellationException) throw e; error = explain(e); pin = "" } finally { busy = false } } },
             Modifier.fillMaxWidth().height(52.dp), enabled = !busy && pin.length >= 6) { Text(if (busy) "Checking…" else "Log in") }
+        TextButton(recover, Modifier.fillMaxWidth()) { Text("Forgot PIN? Use a recovery code") }
     }
 }
 @Composable
-private fun Field(label: String, value: String, type: KeyboardType, secret: Boolean = false, set: (String) -> Unit) {
+internal fun Field(label: String, value: String, type: KeyboardType, secret: Boolean = false, set: (String) -> Unit) {
     OutlinedTextField(value, set, Modifier.fillMaxWidth(), label = { Text(label) }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = type), visualTransformation = if (secret) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None)
     Spacer(Modifier.height(12.dp))
 }
-@Composable private fun Problem(text: String?) { if (text != null) { Text(text, color = MaterialTheme.colorScheme.error); Spacer(Modifier.height(12.dp)) } }
+@Composable internal fun Problem(text: String?) { if (text != null) { Text(text, color = MaterialTheme.colorScheme.error); Spacer(Modifier.height(12.dp)) } }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun Home(rt: ChatRuntime, theme: ThemeChoice, setTheme: (ThemeChoice) -> Unit, open: (String) -> Unit) {
-    var tab by rememberSaveable { mutableIntStateOf(0) }; var archived by rememberSaveable { mutableStateOf(false) }; var query by rememberSaveable { mutableStateOf<String?>(null) }; var new by remember { mutableStateOf(false) }
+    var tab by rememberSaveable { mutableIntStateOf(0) }; var archived by rememberSaveable { mutableStateOf(false) }; var query by rememberSaveable { mutableStateOf<String?>(null) }; var new by rememberSaveable { mutableStateOf(false) }; var page by rememberSaveable { mutableStateOf<String?>(null) }
+    if (new) { NewChatScreen(rt, { new = false }) { new = false; open(it) }; return }
+    page?.let { p -> SettingsPage(rt, p, { page = it }, { page = null; open(it) }) { page = if (p == "blocked") "privacy" else null }; return }
     val chats by remember(archived) { rt.chats(archived) }.collectAsStateWithLifecycle(null)
     var hits by remember { mutableStateOf<List<MessageRow>>(emptyList()) }
     LaunchedEffect(query) { val q = query; hits = if (q.isNullOrBlank()) emptyList() else { delay(200); rt.search(q) } }
@@ -117,12 +137,12 @@ private fun Home(rt: ChatRuntime, theme: ThemeChoice, setTheme: (ThemeChoice) ->
                 else Text(if (tab == 1) "Settings" else if (archived) "Archived" else "MEHAR CHAT", fontWeight = FontWeight.SemiBold)
             }, actions = { if (tab == 0 && query == null) IconButton({ query = "" }) { Icon(Icons.Filled.Search, "Search") } })
         },
-        // Contacts arrives with the contacts phase. Calls is reserved for a future upgrade. Neither is shown until it works.
+        // Calls is reserved for a future upgrade and is not shown until it works.
         bottomBar = { NavigationBar { NavigationBarItem(tab == 0, { tab = 0 }, { Icon(Icons.Filled.Email, null) }, label = { Text("Chats") }); NavigationBarItem(tab == 1, { tab = 1 }, { Icon(Icons.Filled.Settings, null) }, label = { Text("Settings") }) } },
         floatingActionButton = { if (tab == 0 && !archived && query == null) FloatingActionButton({ new = true }) { Icon(Icons.Filled.Add, "New chat") } },
     ) { pad ->
         Box(Modifier.padding(pad).fillMaxSize()) {
-            if (tab == 1) SettingsTab(rt, theme, setTheme)
+            if (tab == 1) SettingsTab(rt, theme, setTheme) { page = it }
             else {
                 val all = chats; val q = query.orEmpty(); val shown = all.orEmpty().filter { q.isBlank() || it.name.contains(q, true) }
                 LazyColumn(Modifier.fillMaxSize()) {
@@ -136,7 +156,6 @@ private fun Home(rt: ChatRuntime, theme: ThemeChoice, setTheme: (ThemeChoice) ->
             }
         }
     }
-    if (new) NewChat(rt, { new = false }) { new = false; open(it) }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -153,7 +172,7 @@ fun ChatItem(c: Chat, rt: ChatRuntime?, open: (String) -> Unit) {
                     Text(c.draft.ifEmpty { c.lastText }, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             },
-            leadingContent = { Avatar(c.name, c.peerId) },
+            leadingContent = { PersonPhoto(rt, c.name, c.peerId, c.avatar) },
             trailingContent = {
                 Column(horizontalAlignment = Alignment.End) {
                     Text(listTime(c.lastAt), color = if (c.unread > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
@@ -174,28 +193,4 @@ fun ChatItem(c: Chat, rt: ChatRuntime?, open: (String) -> Unit) {
             item("Clear messages") { it.updateChat(c.id, clear = true) }
         }
     }
-}
-@Composable
-private fun NewChat(rt: ChatRuntime, close: () -> Unit, open: (String) -> Unit) {
-    var number by remember { mutableStateOf("") }; var error by remember { mutableStateOf<String?>(null) }; var busy by remember { mutableStateOf(false) }; val scope = rememberCoroutineScope()
-    AlertDialog(close, {
-        TextButton({ busy = true; error = null; scope.launch { try { rt.startChat(number)?.let(open) ?: run { error = "This number is not on MEHAR CHAT." } } catch (e: Exception) { if (e is kotlinx.coroutines.CancellationException) throw e; error = explain(e) } finally { busy = false } } }, enabled = !busy && number.isNotBlank()) { Text("Start chat") }
-    }, dismissButton = { TextButton(close) { Text("Cancel") } }, title = { Text("New chat") }, text = { Column { Field("Mobile number", number, KeyboardType.Phone) { number = it }; Problem(error) } })
-}
-
-@Composable
-private fun SettingsTab(rt: ChatRuntime, theme: ThemeChoice, setTheme: (ThemeChoice) -> Unit) {
-    val scope = rememberCoroutineScope(); var lock by remember { mutableStateOf(rt.notifications.showOnLockScreen) }; var show by remember { mutableStateOf(rt.notifications.showPreview) }; var leaving by remember { mutableStateOf(false) }; var notices by remember { mutableStateOf(false) }
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val lines by produceState(emptyList<String>(), notices) { if (notices && value.isEmpty()) value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { context.assets.open("open-source-licences.txt").bufferedReader().readText().split("\n\n") } }
-    Column(Modifier.verticalScroll(rememberScrollState())) {
-        ListItem({ Text("Theme") }, supportingContent = { Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { ThemeChoice.entries.forEach { t -> FilterChip(t == theme, { setTheme(t) }, { Text(t.name.lowercase().replaceFirstChar(Char::uppercase)) }) } } })
-        ListItem({ Text("Message text in notifications") }, trailingContent = { Switch(show, { show = it; rt.notifications.showPreview = it }) })
-        ListItem({ Text("Show messages on lock screen") }, trailingContent = { Switch(lock, { lock = it; rt.notifications.showOnLockScreen = it }) })
-        ListItem({ Text("Encryption") }, supportingContent = { Text("Matrix Olm, by vodozemac ${rt.cryptoVersion}") })
-        ListItem({ Text("Open-source licences") }, Modifier.clickable { notices = true })
-        ListItem({ Text("Log out", color = MaterialTheme.colorScheme.error) }, Modifier.clickable { leaving = true }, supportingContent = { Text("Messages stay on this phone and open again with your PIN.") })
-    }
-    if (notices) AlertDialog({ notices = false }, { TextButton({ notices = false }) { Text("Close") } }, title = { Text("Open-source licences") }, text = { LazyColumn { items(lines) { Text(it, style = MaterialTheme.typography.bodySmall) } } })
-    if (leaving) AlertDialog({ leaving = false }, { TextButton({ leaving = false; scope.launch { rt.logout() } }) { Text("Log out") } }, dismissButton = { TextButton({ leaving = false }) { Text("Cancel") } }, title = { Text("Log out of MEHAR CHAT?") })
 }

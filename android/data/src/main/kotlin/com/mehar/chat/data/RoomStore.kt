@@ -61,7 +61,7 @@ class RoomStore(private val db: ChatDatabase, private val box: SecretBox) : Stor
 private fun DeviceRow.toCore() = RemoteDevice(deviceId, userId, suite, identity, verified)
 private val STATES = MessageState.entries
 
-fun ChatRow.toCore() = Chat(id, peerId, name, lastText, lastAt, lastMine, lastState?.let { STATES[it] }, lastMessageId, unread, lastReadSeq, lastSeq, clearedSeq, pinnedAt, archived, mutedUntil, draft, securityNotice, hold)
-fun Chat.toRow() = ChatRow(id, peerId, name, lastText, lastAt, lastMine, lastState?.ordinal, lastMessageId, unread, lastReadSeq, lastSeq, clearedSeq, pinnedAt, archived, mutedUntil, draft, securityNotice, hold)
+fun ChatRow.toCore() = Chat(id, peerId, name, lastText, lastAt, lastMine, lastState?.let { STATES[it] }, lastMessageId, unread, lastReadSeq, lastSeq, clearedSeq, pinnedAt, archived, mutedUntil, draft, securityNotice, hold, avatar, blocked)
+fun Chat.toRow() = ChatRow(id, peerId, name, lastText, lastAt, lastMine, lastState?.ordinal, lastMessageId, unread, lastReadSeq, lastSeq, clearedSeq, pinnedAt, archived, mutedUntil, draft, securityNotice, hold, avatar, blocked)
 fun MessageRow.toCore() = Message(id, chatId, senderId, mine, seq, sortKey, at, STATES[state], text, replyTo, RowJson.files(files), RowJson.reactions(reactions), edited, deleted, forwarded, unreadable)
 fun Message.toRow(row: Long = 0) = MessageRow(row, id, chatId, senderId, mine, seq, sortKey, at, state.ordinal, text, replyTo, RowJson.files(files), RowJson.reactions(reactions), edited, deleted, forwarded, unreadable)

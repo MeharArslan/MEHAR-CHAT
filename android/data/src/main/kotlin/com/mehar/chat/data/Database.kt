@@ -1,13 +1,20 @@
 package com.mehar.chat.data
 
 import androidx.room.*
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 @Entity(tableName = "chats", indices = [Index("archived", "lastAt"), Index("peerId")])
 data class ChatRow(
     @PrimaryKey val id: String, val peerId: String, val name: String, val lastText: String, val lastAt: Long, val lastMine: Boolean, val lastState: Int?, val lastMessageId: String?,
     val unread: Int, val lastReadSeq: Long, val lastSeq: Long, val clearedSeq: Long, val pinnedAt: Long?, val archived: Boolean, val mutedUntil: Long?, val draft: String, val securityNotice: Boolean, val hold: Boolean,
+    val avatar: String?, val blocked: Boolean,
 )
+
+/** People in the phone's contact list. [userId] is set when they have an account. */
+@Entity(tableName = "contacts", indices = [Index("userId")])
+data class ContactRow(@PrimaryKey val phone: String, val name: String, val userId: String?, val avatar: String?)
 
 @Entity(tableName = "messages", indices = [Index("id", unique = true), Index("chatId", "sortKey")])
 data class MessageRow(
@@ -56,7 +63,21 @@ interface MessageDao {
 }
 
 @Dao
+interface ContactDao {
+    @Query("SELECT * FROM contacts ORDER BY name COLLATE NOCASE, phone") fun watch(): Flow<List<ContactRow>>
+    @Query("SELECT * FROM contacts WHERE userId IS NOT NULL") fun watchUsers(): Flow<List<ContactRow>>
+    @Query("SELECT * FROM contacts") suspend fun all(): List<ContactRow>
+    @Query("DELETE FROM contacts") suspend fun clear()
+    @Insert suspend fun insert(l: List<ContactRow>)
+    @Transaction suspend fun replace(l: List<ContactRow>) { clear(); insert(l) }
+}
+
+@Dao
 interface StateDao {
+    /** This phone got a new identity: sessions made with the old one are useless, and waiting messages must be encrypted again. */
+    @Query("DELETE FROM secrets WHERE name LIKE 'session:%'") suspend fun forgetSessions()
+    @Query("UPDATE outbox SET envelopes = NULL") suspend fun forgetEnvelopes()
+    @Query("DELETE FROM device_lists") suspend fun forgetDeviceLists()
     @Query("SELECT EXISTS(SELECT 1 FROM seen WHERE id = :id)") suspend fun seen(id: String): Boolean
     @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun markSeen(s: SeenRow)
     @Query("DELETE FROM seen WHERE at < :before") suspend fun forgetSeen(before: Long)
@@ -77,11 +98,22 @@ interface StateDao {
 }
 
 @Database(
-    entities = [ChatRow::class, MessageRow::class, MessageFts::class, SeenRow::class, OutboxRow::class, DeviceRow::class, DeviceListRow::class, SecretRow::class, NumberRow::class],
-    version = 1, exportSchema = true,
+    entities = [ChatRow::class, MessageRow::class, MessageFts::class, SeenRow::class, OutboxRow::class, DeviceRow::class, DeviceListRow::class, SecretRow::class, NumberRow::class, ContactRow::class],
+    version = 2, exportSchema = true,
 )
 abstract class ChatDatabase : RoomDatabase() {
     abstract fun chats(): ChatDao
     abstract fun messages(): MessageDao
     abstract fun state(): StateDao
+    abstract fun contacts(): ContactDao
+    companion object {
+        val FROM_1 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE chats ADD COLUMN avatar TEXT")
+                db.execSQL("ALTER TABLE chats ADD COLUMN blocked INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("CREATE TABLE IF NOT EXISTS `contacts` (`phone` TEXT NOT NULL, `name` TEXT NOT NULL, `userId` TEXT, `avatar` TEXT, PRIMARY KEY(`phone`))")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_contacts_userId` ON `contacts` (`userId`)")
+            }
+        }
+    }
 }

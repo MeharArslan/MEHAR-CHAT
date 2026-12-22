@@ -32,6 +32,11 @@ class OkHttpPort(private val baseUrl: String) : HttpPort {
             }
         })
     }
+    /** Photos. Returns the status and the body. */
+    suspend fun bytes(method: String, path: String, bearer: String, mime: String? = null, data: ByteArray? = null): Pair<Int, ByteArray> = withContext(Dispatchers.IO) {
+        client.newCall(Request.Builder().url(baseUrl + path).method(method, data?.toRequestBody(mime?.toMediaType())).header("Authorization", "Bearer $bearer").build())
+            .execute().use { it.code to (it.body?.bytes() ?: ByteArray(0)) }
+    }
     private companion object { val JSON = "application/json".toMediaType() }
 }
 

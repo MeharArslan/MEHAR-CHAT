@@ -54,6 +54,19 @@ export class Admin {
     return { userId: id, phone, ...(await this.issueCode(id, 'activate', actor)) };
   }
 
+  /** Creates the account if needed. Someone who was invited but never joined gets a fresh code; someone who joined is left alone. */
+  async invite(phoneInput: string, name: string, actor: string) {
+    const phone = normalizePhone(phoneInput);
+    const u = await this.db.one('SELECT id, status FROM users WHERE phone = $1', [phone]);
+    if (!u) return this.createUser(phone, name, actor);
+    if (u.status !== 'pending') throw new ApiError(409, u.status === 'disabled' ? 'user_disabled' : 'already_joined');
+    return { userId: u.id as string, phone, ...(await this.issueCode(u.id, 'activate', actor)) };
+  }
+  async setInviter(userId: string, on: boolean, actor: string) {
+    await this.db.rows('UPDATE users SET can_invite = $2 WHERE id = $1', [userId, on]);
+    await audit(this.db, actor, on ? 'inviter.on' : 'inviter.off', userId);
+  }
+
   /** The code is shown once and stored only as a hash. A new code cancels the previous one. */
   async issueCode(userId: string, purpose: 'activate' | 'new_device' | 'recovery', actor: string) {
     const code = newCode();
@@ -97,7 +110,7 @@ export class Admin {
 
   users() {
     return this.db.rows(
-      `SELECT u.id, u.phone, u.display_name AS name, u.status, u.created_at AS "createdAt", u.last_seen_at AS "lastSeenAt",
+      `SELECT u.id, u.phone, u.display_name AS name, u.status, u.can_invite AS inviter, u.created_at AS "createdAt", u.last_seen_at AS "lastSeenAt",
          (SELECT count(*)::int FROM devices d WHERE d.user_id = u.id AND d.revoked_at IS NULL) AS devices
        FROM users u WHERE u.status <> 'deleted' ORDER BY u.created_at`);
   }

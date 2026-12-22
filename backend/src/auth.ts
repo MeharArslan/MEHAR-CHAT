@@ -214,7 +214,7 @@ export class Auth {
       await t.rows('DELETE FROM activation_codes WHERE user_id = $1', [userId]);
       await t.rows('DELETE FROM user_settings WHERE user_id = $1', [userId]);
       await t.rows(
-        `UPDATE users SET status = 'deleted', phone = NULL, phone_hash = NULL, pin_hash = NULL, display_name = 'Deleted account',
+        `UPDATE users SET status = 'deleted', phone = NULL, phone_hash = NULL, pin_hash = NULL, display_name = 'Deleted account', can_invite = false,
            about = '', avatar_file = NULL, last_seen_at = NULL WHERE id = $1`, [userId]);
       await audit(t, actor, 'account.deleted', userId);
     });

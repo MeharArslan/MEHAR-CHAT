@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { rename, writeFile } from 'node:fs/promises';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { z } from 'zod';
@@ -7,7 +8,7 @@ import { activateSchema, announceDevices, audit, b64, loginSchema, keysSchema, s
 import type { Config } from './config.js';
 import type { Db } from './db.js';
 import type { Files } from './files.js';
-import { idsSchema, NOT_BLOCKED, readSchema, sendSchema, type Messages } from './messages.js';
+import { idsSchema, MAY_SEE, NOT_BLOCKED, readSchema, sendSchema, type Messages } from './messages.js';
 import type { Realtime } from './realtime.js';
 import { ApiError, log, type RateLimiter } from './util.js';
 
@@ -48,13 +49,34 @@ function finish(app: express.Express) {
   return app;
 }
 
-export function publicApp({ db, cfg, auth, messages, files, limits, rt }: Deps) {
+const INVITE_SCRIPT = `var p=new URLSearchParams(location.hash.slice(1)),n=p.get('p')||'',c=p.get('c')||'',a=document.getElementById('open');
+if(/^[0-9]{8,15}$/.test(n)&&/^[A-Z0-9]{12}$/.test(c)){a.href='meharchat://activate?p='+n+'&c='+c}else{a.remove();document.getElementById('bad').hidden=false}`;
+const INVITE_SCRIPT_HASH = 'sha256-' + createHash('sha256').update(INVITE_SCRIPT).digest('base64');
+const INVITE_PAGE = `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>MEHAR CHAT invitation</title>
+<style>:root{color-scheme:light dark}body{font:17px/1.5 system-ui,sans-serif;margin:0;min-height:100vh;display:grid;place-items:center;background:light-dark(#f1f5f2,#0f1714);color:light-dark(#14201b,#e4ebe7)}
+main{max-width:22rem;padding:2rem}h1{font-size:1.5rem;margin:0 0 .5rem}a{display:block;text-align:center;padding:.9rem;border-radius:1.6rem;margin:.75rem 0;text-decoration:none;font-weight:600}
+#open{background:#0b7a5b;color:#fff}#get{border:1px solid #0b7a5b;color:light-dark(#0b7a5b,#5fd3a8)}p{margin:.5rem 0}</style>
+<main><h1>You are invited to MEHAR CHAT</h1><p>Private one-to-one messages.</p><p>1. Install the app. If you already have it, skip this.</p><a id="get" href="/app">Install the app</a>
+<p>2. Come back to this page and open your invitation.</p><a id="open" href="#">Open invitation</a><p id="bad" hidden>This link is not complete. Ask for a new one.</p></main><script>${INVITE_SCRIPT}</script></html>`;
+
+export function publicApp({ db, cfg, auth, messages, files, admin, limits, rt }: Deps) {
   const app = base();
   const json = express.json({ limit: '1mb' });
   const ip = (q: Request) => q.ip ?? 'unknown';
   const MIN = 60_000, HOUR = 60 * MIN;
 
   app.get('/health', async (_q, r) => { await db.one('SELECT 1'); r.json({ ok: true }); });
+
+  // What an invitation link opens. The number and code are after the #, which browsers never send to a server.
+  app.get('/i', (_q, r) => {
+    r.setHeader('Content-Security-Policy', `default-src 'none'; style-src 'unsafe-inline'; script-src '${INVITE_SCRIPT_HASH}'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`);
+    r.setHeader('Referrer-Policy', 'no-referrer');
+    r.type('html').send(INVITE_PAGE);
+  });
+  app.get('/app', (q, r) => {
+    limits.take(`apk:${ip(q)}`, 20, HOUR);
+    r.type('application/vnd.android.package-archive').attachment('mehar-chat.apk').sendFile(files.path('public/mehar-chat.apk'), { cacheControl: false });
+  });
 
   app.post('/v1/auth/activate', json, async (q, r) => {
     limits.take(`act:${ip(q)}`, 10, 15 * MIN);
@@ -88,7 +110,7 @@ export function publicApp({ db, cfg, auth, messages, files, limits, rt }: Deps) 
   // --- profile and settings
   app.get('/v1/me', async (_q, r) => {
     r.json(await db.one(
-      `SELECT u.id, u.phone, u.display_name AS "displayName", u.about, u.avatar_file IS NOT NULL AS "hasAvatar", s.last_seen_visible AS "lastSeenVisible",
+      `SELECT u.id, u.phone, u.display_name AS "displayName", u.about, u.avatar_file AS avatar, u.can_invite AS "canInvite", s.about_visible AS "aboutVisible", s.last_seen_visible AS "lastSeenVisible",
          s.online_visible AS "onlineVisible", s.profile_visible AS "profileVisible", s.read_receipts AS "readReceipts"
        FROM users u JOIN user_settings s ON s.user_id = u.id WHERE u.id = $1`, [me(r).userId]));
   });
@@ -96,14 +118,14 @@ export function publicApp({ db, cfg, auth, messages, files, limits, rt }: Deps) 
   app.patch('/v1/me', json, async (q, r) => {
     const b = parse(z.strictObject({
       displayName: z.string().trim().min(1).max(60).optional(), about: z.string().max(140).optional(),
-      lastSeenVisible: who.optional(), onlineVisible: who.optional(), profileVisible: who.optional(), readReceipts: z.boolean().optional(),
+      lastSeenVisible: who.optional(), onlineVisible: who.optional(), profileVisible: who.optional(), aboutVisible: who.optional(), readReceipts: z.boolean().optional(),
     }), q.body);
     await db.tx(async (t) => {
       await t.rows('UPDATE users SET display_name = coalesce($2, display_name), about = coalesce($3, about) WHERE id = $1', [me(r).userId, b.displayName ?? null, b.about ?? null]);
       await t.rows(
         `UPDATE user_settings SET last_seen_visible = coalesce($2, last_seen_visible), online_visible = coalesce($3, online_visible),
-           profile_visible = coalesce($4, profile_visible), read_receipts = coalesce($5, read_receipts) WHERE user_id = $1`,
-        [me(r).userId, b.lastSeenVisible ?? null, b.onlineVisible ?? null, b.profileVisible ?? null, b.readReceipts ?? null]);
+           profile_visible = coalesce($4, profile_visible), read_receipts = coalesce($5, read_receipts), about_visible = coalesce($6, about_visible) WHERE user_id = $1`,
+        [me(r).userId, b.lastSeenVisible ?? null, b.onlineVisible ?? null, b.profileVisible ?? null, b.readReceipts ?? null, b.aboutVisible ?? null]);
     });
     r.sendStatus(204);
   });
@@ -134,20 +156,46 @@ export function publicApp({ db, cfg, auth, messages, files, limits, rt }: Deps) 
 
   const profile = async (viewer: string, id: string) => {
     const u = await db.one(
-      `SELECT u.id, u.display_name, u.about, u.avatar_file, (u.id = $2 OR (${NOT_BLOCKED('$1', '$2')} AND (s.profile_visible = 'everyone' OR (s.profile_visible = 'chats'
-          AND EXISTS (SELECT 1 FROM conversations c WHERE c.user_a = least($1::uuid,$2::uuid) AND c.user_b = greatest($1::uuid,$2::uuid)))))) AS open
+      `SELECT u.display_name AS "displayName", CASE WHEN ${MAY_SEE('s.about_visible', '$2::uuid')} THEN u.about ELSE '' END AS about,
+         CASE WHEN ${MAY_SEE('s.profile_visible', '$2::uuid')} THEN u.avatar_file END AS avatar
        FROM users u JOIN user_settings s ON s.user_id = u.id WHERE u.id = $1 AND u.status = 'active'`, [id, viewer]);
     if (!u) throw new ApiError(404, 'user_not_found');
     return u;
   };
   app.get('/v1/users/:id', async (q, r) => {
-    const id = uuid(q.params.id), u = await profile(me(r).userId, id);
-    r.json({ id, displayName: u.display_name, about: u.open ? u.about : '', hasAvatar: u.open && !!u.avatar_file, presence: await rt().presenceOf(me(r).userId, id) });
+    const id = uuid(q.params.id);
+    r.json({ id, ...(await profile(me(r).userId, id)), presence: await rt().presenceOf(me(r).userId, id) });
   });
   app.get('/v1/users/:id/avatar', async (q, r) => {
     const u = await profile(me(r).userId, uuid(q.params.id));
-    if (!u.open || !u.avatar_file) throw new ApiError(404, 'no_avatar');
-    r.type('application/octet-stream').sendFile(files.path(`avatars/${u.avatar_file}`), { cacheControl: false });
+    if (!u.avatar) throw new ApiError(404, 'no_avatar');
+    r.type('application/octet-stream').sendFile(files.path(`avatars/${u.avatar}`), { cacheControl: false });
+  });
+
+  // --- inviting people from inside the app. Only for users the admin has allowed (mehar-chat inviter <phone> on).
+  const inviter = async (r: Response) => {
+    if (!(await db.one('SELECT 1 FROM users WHERE id = $1 AND can_invite', [me(r).userId]))) throw new ApiError(403, 'not_an_inviter');
+    return `user:${me(r).userId}`;
+  };
+  app.get('/v1/invites', async (_q, r) => {
+    await inviter(r);
+    r.json({ people: await db.rows(`SELECT phone, display_name AS name, status FROM users WHERE status <> 'deleted' AND id <> $1 ORDER BY status DESC, lower(display_name)`, [me(r).userId]) });
+  });
+  app.post('/v1/invites', json, async (q, r) => {
+    const actor = await inviter(r);
+    limits.take(`invite:${me(r).userId}`, 60, HOUR);
+    const b = parse(z.object({ phone: z.string().max(24), name: z.string().trim().min(1).max(60) }), q.body);
+    r.status(201).json(await admin.invite(b.phone, b.name, actor));
+  });
+  /** New phone or forgotten PIN. It would let the holder into an account, so the inviter's own PIN is needed. */
+  app.post('/v1/invites/recovery', json, async (q, r) => {
+    const actor = await inviter(r);
+    limits.take(`pin:${me(r).userId}`, 5, 15 * MIN);
+    const b = parse(z.object({ phone: z.string().max(24), pin: z.string().max(64) }), q.body);
+    await auth.checkPin(me(r).userId, b.pin);
+    const id = await admin.userIdByPhone(b.phone);
+    if (id === me(r).userId) throw new ApiError(400, 'cannot_recover_self');
+    r.status(201).json(await admin.issueCode(id, 'recovery', actor));
   });
 
   // --- contacts: the phone sends sha256(E.164) only. Nothing sent here is stored.
@@ -159,7 +207,8 @@ export function publicApp({ db, cfg, auth, messages, files, limits, rt }: Deps) 
        ON CONFLICT (user_id, day) DO UPDATE SET count = contact_lookup_usage.count + $2 RETURNING count`, [p.userId, hashes.length]);
     if (used.count > cfg.CONTACT_LOOKUPS_PER_DAY) throw new ApiError(429, 'daily_lookup_limit');
     r.json({ users: (await db.rows(
-      `SELECT encode(phone_hash, 'base64') AS hash, id, display_name AS "displayName" FROM users WHERE phone_hash = ANY($1::bytea[]) AND status = 'active' AND id <> $2`, [hashes, p.userId])) });
+      `SELECT encode(u.phone_hash, 'base64') AS hash, u.id, u.display_name AS "displayName", CASE WHEN ${MAY_SEE('s.profile_visible', '$2::uuid')} THEN u.avatar_file END AS avatar
+       FROM users u JOIN user_settings s ON s.user_id = u.id WHERE u.phone_hash = ANY($1::bytea[]) AND u.status = 'active' AND u.id <> $2`, [hashes, p.userId])) });
   });
 
   // --- blocking

@@ -30,11 +30,22 @@ class ChatRuntime private constructor(private val context: Context, val config: 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val box = SecretBox(context)
     private val creds = SecureCredentials(context, box)
-    val db: ChatDatabase = Room.databaseBuilder(context, ChatDatabase::class.java, "mehar-chat.db").build()
+    val db: ChatDatabase = Room.databaseBuilder(context, ChatDatabase::class.java, "mehar-chat.db").addMigrations(ChatDatabase.FROM_1).build()
     private val store = RoomStore(db, box)
-    val api = Api(OkHttpPort(config.serverUrl), creds)
+    private val http = OkHttpPort(config.serverUrl)
+    val api = Api(http, creds)
     private val live = LiveSocket(config.serverUrl, api, creds)
     val notifications = Notifications(context)
+    val phoneBook = PhoneBook(context)
+    val appLock = AppLock(context)
+    /** People from my contacts who have an account, by user ID. */
+    val known: StateFlow<Map<String, ContactRow>> = db.contacts().watchUsers().map { l -> l.associateBy { it.userId!! } }.stateIn(scope, SharingStarted.Eagerly, emptyMap())
+    val contacts: Flow<List<ContactRow>> = db.contacts().watch()
+    private val _me = MutableStateFlow<Me?>(null)
+    val me: StateFlow<Me?> = _me
+    /** Goes up each time the live connection is made, so that screens can load again what may be old. */
+    private val _connections = MutableStateFlow(0)
+    val connections: StateFlow<Int> = _connections
 
     private val _user = MutableStateFlow<Login>(Login.Loading)
     val login: StateFlow<Login> = _user
@@ -61,7 +72,8 @@ class ChatRuntime private constructor(private val context: Context, val config: 
     }
 
     private fun setUser(c: Credentials?) {
-        engine = c?.let { ChatEngine(it.userId, api, store, config.crypto) { chat, m -> if (openChatId != chat.id && (chat.mutedUntil ?: 0) < System.currentTimeMillis()) notifications.message(chat, m) } }
+        engine = c?.let { ChatEngine(it.userId, api, store, config.crypto) { chat, m -> if (openChatId != chat.id && (chat.mutedUntil ?: 0) < System.currentTimeMillis()) notifications.message(named(chat), m) } }
+        if (c == null || c.accessToken.isEmpty()) _me.value = null
         _user.value = when { c == null -> Login.Out; c.accessToken.isEmpty() -> Login.NeedsPin(c.phone); else -> Login.In(c.userId) }
     }
     suspend fun awaitEngine(): ChatEngine? { login.first { it != Login.Loading }; return engine.takeIf { login.value is Login.In } }
@@ -70,9 +82,16 @@ class ChatRuntime private constructor(private val context: Context, val config: 
 
     suspend fun activate(phone: String, code: String, pin: String) {
         check(ready) { "not configured" }
+        val before = creds.load()
+        if (before != null && before.phone != phone) throw ApiException(409, "other_account_here") // its messages are on this phone
+        val oldAccount = store.account(); val oldIdentity = store.identity()
         val a = withContext(Dispatchers.Default) { config.crypto.createAccount(100) }
         store.atomically { store.saveAccount(a.state); store.saveIdentity(a.identity) } // private keys are on disk before the public ones leave the phone
-        val c = api.activate(phone, code, pin, "${Build.MANUFACTURER} ${Build.MODEL}".take(60), config.crypto.suite, a)
+        val c = try { api.activate(phone, code, pin, "${Build.MANUFACTURER} ${Build.MODEL}".take(60), config.crypto.suite, a) } catch (e: Exception) {
+            withContext(NonCancellable) { store.atomically { oldAccount?.let { store.saveAccount(it) }; oldIdentity?.let { store.saveIdentity(it) } } }
+            throw e
+        }
+        store.atomically { db.state().forgetSessions(); db.state().forgetEnvelopes(); db.state().forgetDeviceLists() }
         store.saveAccount(config.crypto.markPublished(checkNotNull(store.account())))
         db.state().saveNumber(NumberRow(FALLBACK_AT, System.currentTimeMillis()))
         setUser(c)
@@ -85,8 +104,10 @@ class ChatRuntime private constructor(private val context: Context, val config: 
 
     // ---------- messages ----------
 
-    fun chats(archived: Boolean = false): Flow<List<Chat>> = db.chats().watch(archived).map { l -> l.map { it.toCore() } }.flowOn(Dispatchers.Default)
-    fun chat(id: String): Flow<Chat?> = db.chats().watchOne(id).map { it?.toCore() }
+    fun chats(archived: Boolean = false): Flow<List<Chat>> = db.chats().watch(archived).combine(known) { l, k -> l.map { it.toCore().let { c -> c.copy(name = k[c.peerId]?.name ?: c.name) } } }.flowOn(Dispatchers.Default)
+    fun chat(id: String): Flow<Chat?> = db.chats().watchOne(id).combine(known) { r, k -> r?.toCore()?.let { c -> c.copy(name = k[c.peerId]?.name ?: c.name) } }
+    /** Like the lists: the name saved on this phone comes first. */
+    private fun named(c: Chat) = c.copy(name = known.value[c.peerId]?.name ?: c.name)
     fun messages(chatId: String): Flow<PagingData<MessageRow>> = channelFlow {
         val f = InvalidatingPagingSourceFactory { MessagePages(db.messages(), chatId) }
         launch { changes("messages").collect { f.invalidate() } }
@@ -116,8 +137,62 @@ class ChatRuntime private constructor(private val context: Context, val config: 
     suspend fun startChat(number: String): String? {
         val e164 = normalizePhone(number) ?: return null
         val found = api.lookup(listOf(phoneHash(e164))).firstOrNull() ?: return null
-        return api.openChat(found.second).also { awaitEngine()?.refreshChats() }
+        return openChatWith(found.id)
     }
+    suspend fun openChatWith(userId: String): String = api.openChat(userId).also { awaitEngine()?.refreshChats() }
+
+    // ---------- contacts, invitations ----------
+
+    private val syncingContacts = kotlinx.coroutines.sync.Mutex()
+    /**
+     * Finds which of the phone's contacts have an account. New numbers are asked for at once; the whole list only when [all] is set
+     * or enough time has passed for the list's size, because the server limits lookups per day to stop number guessing.
+     */
+    suspend fun syncContacts(all: Boolean = false) {
+        if (!phoneBook.allowed) { if (db.contacts().all().isNotEmpty()) db.contacts().replace(emptyList()); return }
+        if (login.value !is Login.In || !syncingContacts.tryLock()) return
+        try {
+            val mine = creds.load()?.phone; val book = withContext(Dispatchers.IO) { phoneBook.read() }.filterKeys { it != mine }
+            val old = db.contacts().all().associateBy { it.phone }; val now = System.currentTimeMillis()
+            val wait = maxOf(10 * 60_000L, book.size * 86_400_000L / 8_000)
+            val whole = all || old.isEmpty() || now - (db.state().number(CONTACTS_AT) ?: 0) > wait
+            // Names show up even without internet.
+            if (old.isEmpty()) { db.state().saveNumber(NumberRow(CONTACTS_AT, 0)); db.contacts().replace(book.map { (p, n) -> ContactRow(p, n, null, null) }) }
+            val ask = book.keys.filter { whole || it !in old }; val found = HashMap<String, FoundUser>()
+            for (part in ask.chunked(500)) {
+                val byHash = part.associateBy { java.util.Base64.getEncoder().encodeToString(phoneHash(it)) }
+                api.lookup(part.map(::phoneHash)).forEach { f -> byHash[f.hash]?.let { found[it] = f } }
+            }
+            val asked = ask.toSet()
+            db.contacts().replace(book.map { (p, n) -> if (p in asked) ContactRow(p, n, found[p]?.id, found[p]?.avatar) else ContactRow(p, n, old[p]?.userId, old[p]?.avatar) })
+            if (whole) db.state().saveNumber(NumberRow(CONTACTS_AT, now))
+        } finally { syncingContacts.unlock() }
+    }
+    /** The part after # is never sent to a server by a browser. */
+    fun inviteLink(i: Invite) = "${config.serverUrl}/i#p=${i.phone.filter(Char::isDigit)}&c=${i.code.filter(Char::isLetterOrDigit)}"
+
+    // ---------- profile, privacy ----------
+
+    suspend fun loadMe() { _me.value = api.me() }
+    suspend fun updateMe(name: String? = null, about: String? = null, lastSeen: Audience? = null, online: Audience? = null, photo: Audience? = null, aboutVisible: Audience? = null, readReceipts: Boolean? = null) {
+        api.updateMe(name, about, lastSeen, online, photo, aboutVisible, readReceipts); loadMe()
+    }
+    suspend fun setPhoto(uri: android.net.Uri?) {
+        val data = uri?.let { withContext(Dispatchers.IO) { profilePhoto(context, it) } }
+        api.withToken { t -> if (data == null) http.bytes("DELETE", "/v1/me/avatar", t) else http.bytes("PUT", "/v1/me/avatar", t, "image/jpeg", data) }
+        loadMe()
+    }
+    /** The photo as a file in the app's private cache, or null. [avatar] changes with every new photo. */
+    suspend fun photo(userId: String, avatar: String): java.io.File? = withContext(Dispatchers.IO) {
+        if (!avatar.all { it.isLetterOrDigit() || it == '-' }) return@withContext null
+        val f = java.io.File(context.cacheDir, "photos/$avatar"); if (f.exists()) return@withContext f
+        try {
+            val b = api.withToken { http.bytes("GET", "/v1/users/$userId/avatar", it) }
+            f.parentFile!!.mkdirs(); val t = java.io.File.createTempFile("p", null, f.parentFile); t.writeBytes(b); t.renameTo(f); f
+        } catch (_: IOException) { null } catch (_: ApiException) { null } catch (_: SignedOut) { null }
+    }
+    suspend fun profile(userId: String): Profile = api.profile(userId).also { p -> _online.update { if (p.online == true) it + userId else it - userId } }
+    suspend fun block(userId: String, on: Boolean) { api.block(userId, on); awaitEngine()?.refreshChats() }
 
     /** Sends now if possible. The worker finishes the job if the app is closed or the connection is bad. */
     private fun push() {
@@ -146,7 +221,10 @@ class ChatRuntime private constructor(private val context: Context, val config: 
         val e = engine ?: return
         try {
             when (x) {
-                Live.Connected -> { _online.value = emptySet(); round() }
+                Live.Connected -> {
+                    _online.value = emptySet(); _connections.update { it + 1 }; round()
+                    e.refreshChats(); loadMe(); syncContacts() // names, photos and blocks changed while away
+                }
                 Live.SignedOutByServer -> lock()
                 is Live.Event -> when (x.type) {
                     "typing_start", "typing_stop" -> x.data["conversationId"]?.jsonPrimitive?.content?.let { c -> _typing.update { if (x.type == "typing_start") it + (c to System.currentTimeMillis() + 6_000) else it - c } }
@@ -165,6 +243,7 @@ class ChatRuntime private constructor(private val context: Context, val config: 
 
     companion object {
         private const val FALLBACK_AT = "fallback-key-at"
+        private const val CONTACTS_AT = "contacts-at"
         @Volatile private var current: ChatRuntime? = null
         fun start(context: Context, config: ChatConfig): ChatRuntime = synchronized(this) {
             current ?: ChatRuntime(context.applicationContext, config).also { current = it; it.config.push?.let { p -> Push.start(context.applicationContext, p) } }

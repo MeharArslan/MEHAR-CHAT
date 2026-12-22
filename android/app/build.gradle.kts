@@ -15,8 +15,8 @@ android {
         applicationId = "com.mehar.chat"
         minSdk = 26
         targetSdk = 36
-        versionCode = 3
-        versionName = "0.3.0"
+        versionCode = 4
+        versionName = "0.4.0"
         ndk { abiFilters += setOf("arm64-v8a", "armeabi-v7a", "x86_64") }
         buildConfigField("String", "SERVER_URL", prop("mehar.serverUrl"))
         buildConfigField("String", "FCM_PROJECT", prop("mehar.fcm.projectId"))
@@ -24,14 +24,16 @@ android {
         buildConfigField("String", "FCM_KEY", prop("mehar.fcm.apiKey"))
         buildConfigField("String", "FCM_SENDER", prop("mehar.fcm.senderId"))
     }
+    // One fixed key for test builds, so that a new test APK installs over the old one. Not a secret and never used for the release.
+    signingConfigs { create("test") { storeFile = file("test-signing.p12"); storeType = "PKCS12"; storePassword = "android"; keyAlias = "test"; keyPassword = "android" } }
     buildTypes {
-        debug { applicationIdSuffix = ".debug" }
+        debug { applicationIdSuffix = ".debug"; signingConfig = signingConfigs.getByName("test") }
         release { isMinifyEnabled = true; isShrinkResources = true; proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt")) }
         // Same optimised code as release plus a test screen with generated data in its own database. Never published.
         create("perf") {
             initWith(getByName("release"))
             applicationIdSuffix = ".perf"
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("test")
             matchingFallbacks += "release"
         }
     }

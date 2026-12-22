@@ -23,3 +23,13 @@ On the phone, private keys, sessions and login tokens are encrypted with a key h
 - **Rate-limit counters** are in memory and reset on restart. PIN lockouts are in the database and do not reset.
 - **Push** depends on Google Play Services, internet and the phone's battery rules. Some brands stop background apps until battery optimisation is turned off.
 - **No outside audit** of this application has been done.
+
+## Invitations, contacts and app lock (0.4.0)
+
+- An invitation link holds the one-time code. **Whoever opens it first gets the account**, so WhatsApp (or the app it is sent with) is trusted for that moment. It works once, for one number, for 72 hours, and a new link cancels the old one. It does not prove who owns the number.
+- The number and code are after `#` in the link, so they are not in server or nginx logs. The page has no third-party content and may run only its own script.
+- `meharchat://` is a custom address: another app on the same phone could register it too and catch the link. Install apps only from sources you trust.
+- An inviter can sign a person's old phone out and hand the account to a new phone (recovery link). This needs the inviter's PIN and is written to `audit_logs`. It does not reveal old messages, and people who chat with that person see the changed-key warning.
+- Contacts: only SHA-256 of each number is sent, and nothing is stored. Phone numbers are few enough that hashes can be guessed by whoever runs the server, so this is protection against storage, not against a dishonest server. Lookups are limited to 10,000 numbers per account per day.
+- App lock uses the phone's own screen lock. It hides the app from someone holding the unlocked phone; it is not extra encryption.
+- `android/app/test-signing.p12` signs **test** builds only. It is in the repository on purpose, like Android's debug key. The release needs its own private key.
