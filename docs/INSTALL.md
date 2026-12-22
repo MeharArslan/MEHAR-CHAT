@@ -9,3 +9,4 @@
 **Server backup.** Daily at 02:30 Pakistan time, 7 kept, in `/var/backups/mehar-chat`; `mehar-chat backup` makes one now. Test one with `deploy/restore-test.sh`. These copies are on the same VPS, so copy them somewhere else from time to time.
 
 **Messages** exist only on phones. There is no message backup: a lost phone means lost messages. A server backup cannot bring them back, because the server never had them in readable form.
+
