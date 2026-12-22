@@ -8,7 +8,7 @@ Measured from GitHub Actions logs on 22 December 2026 (UTC). "APK ready" is from
 | APK, nothing to compile | not measured | 1 m 11 s to 1 m 33 s job (runs 51176173541, 51175758270) |
 | APK with no Gradle cache yet | not measured | 4 m 36 s job, plus 3 m 48 s once for the encryption library (run 51143976008) |
 | Encryption library | 1 m 58 s to 3 m, every time | 5 s when its source is unchanged |
-| Everything, with emulators | 23 m 30 s | up to about 30 m for four emulator runs side by side; nobody has to wait for them to get the APK |
+| Everything, with emulators | 23 m 30 s | 27 m for four emulator runs side by side; nobody has to wait for them to get the APK |
 
 A 46-minute build does not appear in this repository's runs. The longest complete run seen here was 23 m 30 s.
 
