@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">MEHAR CHAT</string>
+    <color name="brand">#0B7A5B</color>
+    <style name="Theme.Mehar" parent="android:Theme.Material.Light.NoActionBar"><item name="android:windowBackground">@color/brand</item></style>
+</resources>

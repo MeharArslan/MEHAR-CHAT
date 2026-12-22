@@ -1,0 +1,15 @@
+# Only permissive licences may enter the app. A new dependency with any other licence fails the build.
+[graph]
+targets = ["aarch64-linux-android", "armv7-linux-androideabi", "x86_64-linux-android"]
+[licenses]
+allow = ["Apache-2.0", "MIT", "BSD-3-Clause", "Unicode-3.0"]
+confidence-threshold = 0.9
+private = { ignore = true }
+[advisories]
+yanked = "deny"
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

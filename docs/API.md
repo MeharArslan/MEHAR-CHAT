@@ -1,0 +1,69 @@
+# API
+
+JSON over HTTPS. Send `Authorization: Bearer <accessToken>` everywhere except the three calls marked open. Errors: `{"error":"code", ...}`. Binary values are base64. IDs are UUIDs. `429` includes `retryAfterMs` when known.
+
+## Account
+| Call | Body / result |
+|---|---|
+| `POST /v1/auth/activate` (open) | `phone, code, pin, device{name, suite, identity, keys{reusable[], oneTime[]}}` → `userId, deviceId, deviceNumber, deviceSecret, accessToken, refreshToken, accessExpiresAt` |
+| `POST /v1/auth/login` (open) | `phone, pin, deviceId, deviceSecret` → tokens. Five wrong PINs lock for 15 minutes, then longer |
+| `POST /v1/auth/refresh` (open) | `refreshToken` → new pair. The old one works 60 more seconds, for a lost reply; later reuse closes the session |
+| `POST /v1/auth/logout` | |
+| `POST /v1/auth/pin` | `currentPin, newPin`; other devices are logged out |
+| `GET / PATCH /v1/me` | `displayName, about, lastSeenVisible, onlineVisible, profileVisible (everyone, chats, nobody), readReceipts` |
+| `PUT / DELETE /v1/me/avatar` | JPEG, PNG or WebP, up to 1 MB |
+| `DELETE /v1/me` | `pin`; permanent |
+| `GET /v1/devices`, `DELETE /v1/devices/:id` | |
+| `PUT / DELETE /v1/push-token` | `token` |
+
+For last seen and online, `everyone` and `chats` currently behave the same: only people who share a chat can see them.
+
+## People and keys
+| Call | Notes |
+|---|---|
+| `POST /v1/contacts/lookup` | `hashes[]` = SHA-256 of E.164 numbers, max 500 → registered users |
+| `GET /v1/users/:id`, `GET /v1/users/:id/avatar` | Follows privacy settings |
+| `GET /v1/users/:id/devices` | Active devices with `suite` and `identity`; requires a shared chat |
+| `GET /v1/users/:id/keys?deviceId=` | The same plus `reusable[]` and at most one key per slot in `oneTime[]`. Uses up one-time keys |
+| `GET / PUT /v1/keys` | Remaining count / upload `reusable[], oneTime[]` |
+
+A key is `{slot, keyId, data}`. `suite`, `identity`, `data` and the envelope `type` belong to the encryption library; the server does not interpret them.
+| `GET /v1/blocks`, `PUT / DELETE /v1/blocks/:userId` | |
+
+## Conversations and messages
+| Call | Notes |
+|---|---|
+| `POST /v1/conversations` | `userId` → `id, created` |
+| `GET /v1/conversations` | Includes unread count, pin, mute, archive |
+| `PATCH /v1/conversations/:id` | `pinned, archived, mutedUntil, clear` |
+| `GET /v1/conversations/:id/messages?before=&limit=` | Metadata only |
+| `POST /v1/messages` | Same body as `send_message` |
+| `DELETE /v1/messages/:id` | Delete for everyone |
+| `POST /v1/receipts/delivered` / `read` | `messageIds[]` / `conversationId, upToSeq` |
+| `GET /v1/sync?since=<cursor>` | `reset, cursor, more, events[], messages[]`. Repeat while `more`. On `reset`, reload the lists |
+
+**Message body:** `id` (created on the phone), `conversationId`, `kind` (`message`, `edit`, `reaction`), `targetId`, `attachmentIds[]`, `envelopes[{deviceId, type, ciphertext}]`. There must be one envelope for every active device of the other person and every other device of your own. If not, the reply is `409 device_mismatch` with `missing` and `extra`: fetch keys, encrypt again and resend with the same `id`.
+
+## Files
+1. `POST /v1/attachments` `{size, sha256}` of the encrypted file → `id`
+2. `PATCH /v1/attachments/:id` with header `Upload-Offset` and raw bytes. After a dropped connection, read `GET /v1/attachments/:id/status` and continue
+3. Send a message with the ID in `attachmentIds`; put the key, name and type inside the encrypted text
+4. `GET /v1/attachments/:id` (supports `Range`)
+
+## Socket.IO
+Connect to `/socket.io` with `auth: { token }`. `ready` arrives after the token is accepted.
+
+| Phone sends (each is acknowledged with `{ok}`) | Phone receives |
+|---|---|
+| `authenticate {token}` after a refresh | `token_expired` |
+| `send_message` | `message_ack`, `receive_message` |
+| `message_delivered {messageIds}` | `message_delivered` |
+| `message_read {conversationId, upToSeq}` | `message_read` |
+| `typing_start`, `typing_stop {conversationId}` | same names, with `userId` |
+| `presence {userId}` | `user_online`, `user_offline` |
+| | `message_deleted`, `conversation_update`, `devices_changed` |
+
+Events carrying `seq` are also in `/v1/sync`. If a `seq` is skipped, call sync.
+
+## Admin (127.0.0.1 only)
+`POST /admin/login`, then: `GET /admin/users`, `GET /admin/users/:id/devices`, `GET /admin/logs` (viewer); `POST /admin/users`, `POST /admin/users/:id/code`, `.../disable`, `.../enable`, `DELETE /admin/users/:id/devices/:device` (operator); `DELETE /admin/users/:id`, `POST /admin/admins` (owner).

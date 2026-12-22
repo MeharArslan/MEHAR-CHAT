@@ -1,0 +1,176 @@
+import type { Server as HttpServer } from 'node:http';
+import pg from 'pg';
+import { Server, type Socket } from 'socket.io';
+import { z } from 'zod';
+import type { Auth, Principal } from './auth.js';
+import type { Config } from './config.js';
+import type { Db } from './db.js';
+import { idsSchema, readSchema, sendSchema, type Messages } from './messages.js';
+import type { Push } from './push.js';
+import { ApiError, log, type RateLimiter } from './util.js';
+
+type Ack = (r: object) => void;
+
+export class Realtime {
+  readonly io: Server;
+  private listener?: pg.Client;
+  private closed = false;
+  private timers = new Set<NodeJS.Timeout>();
+
+  constructor(http: HttpServer, private db: Db, private auth: Auth, private messages: Messages, private push: Push, private limits: RateLimiter, private cfg: Config) {
+    this.io = new Server(http, { path: '/socket.io', maxHttpBufferSize: 1_000_000, pingInterval: 25_000, pingTimeout: 20_000, serveClient: false });
+    db.emit = (e) => { this.io.to(e.room).emit(e.event, e.data); };
+    messages.onStored = (devices, id, kind) => this.pushSoon(devices, id, kind);
+    // Nothing is processed until the token is checked.
+    this.io.use(async (s, next) => {
+      try {
+        limits.take(`sock:${clientIp(s)}`, 120, 60_000);
+        s.data.p = await auth.authenticate(s.handshake.auth?.token);
+        next();
+      } catch (e) { next(new Error(e instanceof ApiError ? e.code : 'server_error')); }
+    });
+    this.io.on('connection', (s) => this.connected(s));
+  }
+
+  /** No socket: push at once. Socket open: push only if the phone does not confirm the message in time. */
+  private pushSoon(devices: string[], messageId: string, kind: string) {
+    if (!this.push.enabled) return;
+    for (const d of devices) {
+      const online = this.io.sockets.adapter.rooms.has(`device:${d}`);
+      if (!online) { void this.push.wake(d); continue; }
+      const t = setTimeout(async () => {
+        this.timers.delete(t);
+        try {
+          if (await this.db.one('SELECT 1 FROM message_envelopes WHERE message_id = $1 AND device_id = $2', [messageId, d])) await this.push.wake(d);
+        } catch (e) { log('error', 'push_check_failed', { kind, reason: (e as Error).name }); }
+      }, this.cfg.PUSH_FALLBACK_MS);
+      this.timers.add(t);
+    }
+  }
+
+  isOnline(userId: string) { return this.io.sockets.adapter.rooms.has(`user:${userId}`); }
+
+  /** People allowed to see this user's presence: chat partners only, no blocks, and both sides must share. */
+  private audience(userId: string, field: 'online_visible' | 'last_seen_visible') {
+    return this.db.rows(
+      `SELECT ps.user_id AS id FROM conversations c
+       JOIN user_settings ps ON ps.user_id = CASE WHEN c.user_a = $1 THEN c.user_b ELSE c.user_a END
+       JOIN user_settings ms ON ms.user_id = $1
+       WHERE $1 IN (c.user_a, c.user_b) AND ms.${field} <> 'nobody' AND ps.${field} <> 'nobody'
+         AND NOT EXISTS (SELECT 1 FROM blocked_users b WHERE (b.blocker_id = $1 AND b.blocked_id = ps.user_id) OR (b.blocker_id = ps.user_id AND b.blocked_id = $1))`, [userId]);
+  }
+
+  async presenceOf(viewer: string, target: string) {
+    const sees = async (f: 'online_visible' | 'last_seen_visible') => (await this.audience(target, f)).some((r) => r.id === viewer);
+    const [on, seen] = await Promise.all([sees('online_visible'), sees('last_seen_visible')]);
+    const u = seen ? await this.db.one('SELECT last_seen_at FROM users WHERE id = $1', [target]) : undefined;
+    return { userId: target, online: on ? this.isOnline(target) : null, lastSeenAt: u?.last_seen_at ?? null };
+  }
+
+  private async broadcastPresence(userId: string, online: boolean) {
+    const [on, seen] = await Promise.all([this.audience(userId, 'online_visible'), this.audience(userId, 'last_seen_visible')]);
+    const seenIds = new Set(seen.map((r) => r.id));
+    const u = online ? undefined : await this.db.one('SELECT last_seen_at FROM users WHERE id = $1', [userId]);
+    for (const { id } of on)
+      this.io.to(`user:${id}`).emit(online ? 'user_online' : 'user_offline', { userId, ...(online ? {} : { lastSeenAt: seenIds.has(id) ? (u?.last_seen_at ?? null) : null }) });
+  }
+
+  private connected(s: Socket) {
+    const p = s.data.p as Principal;
+    const wasOnline = this.isOnline(p.userId);
+    s.join([`user:${p.userId}`, `device:${p.deviceId}`, `session:${p.sessionId}`]);
+    let expiry: NodeJS.Timeout;
+    const arm = (until: Date) => {
+      clearTimeout(expiry);
+      expiry = setTimeout(() => { s.emit('token_expired'); s.disconnect(true); }, Math.max(0, Math.min(until.getTime() - Date.now(), 2 ** 31 - 1)));
+    };
+    arm(p.accessExpiresAt);
+    const guard = (work: () => Promise<unknown>) => work().catch((e) => log('error', 'presence_failed', { reason: (e as Error).name }));
+    guard(async () => {
+      await this.db.rows('UPDATE devices SET last_active_at = now() WHERE id = $1', [p.deviceId]);
+      if (!wasOnline) await this.broadcastPresence(p.userId, true);
+    });
+    s.emit('ready', { userId: p.userId, deviceId: p.deviceId });
+
+    const on = <T>(event: string, schema: z.ZodType<T>, perMin: number, fn: (d: T) => Promise<object | void>) =>
+      s.on(event, async (data: unknown, ack?: Ack) => {
+        const reply: Ack = typeof ack === 'function' ? ack : () => {};
+        try {
+          this.limits.take(`${event}:${p.userId}`, perMin, 60_000);
+          const d = schema.safeParse(data);
+          if (!d.success) throw new ApiError(400, 'bad_request');
+          reply({ ok: true, ...(await fn(d.data)) });
+        } catch (e) {
+          if (e instanceof ApiError) return reply({ ok: false, error: e.code, ...e.extra });
+          log('error', 'socket_event_failed', { event, reason: (e as Error).name, code: (e as any).code });
+          reply({ ok: false, error: 'server_error' });
+        }
+      });
+
+    // Extends a live connection after a token refresh. Only for the same device.
+    on('authenticate', z.object({ token: z.string() }), 30, async ({ token }) => {
+      const n = await this.auth.authenticate(token);
+      if (n.deviceId !== p.deviceId) throw new ApiError(401, 'unauthorized');
+      arm(n.accessExpiresAt);
+    });
+    on('send_message', sendSchema, 120, async (d) => {
+      const r = await this.messages.send(p, d);
+      s.emit('message_ack', r);
+      return r;
+    });
+    on('message_delivered', idsSchema, 600, (d) => this.messages.delivered(p, d.messageIds));
+    on('message_read', readSchema, 600, (d) => this.messages.read(p, d.conversationId, d.upToSeq));
+    on('presence', z.object({ userId: z.uuid() }), 120, async (d) => ({ presence: await this.presenceOf(p.userId, d.userId) }));
+    for (const event of ['typing_start', 'typing_stop'] as const)
+      on(event, z.object({ conversationId: z.uuid() }), 120, async (d) => {
+        const c = await this.messages.conversation(this.db, d.conversationId, p.userId);
+        const blocked = await this.db.one('SELECT 1 FROM blocked_users WHERE (blocker_id = $1 AND blocked_id = $2) OR (blocker_id = $2 AND blocked_id = $1)', [p.userId, c.peerId]);
+        if (!blocked) this.io.to(`user:${c.peerId}`).emit(event, { conversationId: c.id, userId: p.userId });
+      });
+
+    s.on('disconnect', () => {
+      clearTimeout(expiry);
+      if (this.closed || this.isOnline(p.userId)) return;
+      void guard(async () => {
+        await this.db.rows(`UPDATE users SET last_seen_at = now() WHERE id = $1 AND status = 'active'`, [p.userId]);
+        if (!this.isOnline(p.userId)) await this.broadcastPresence(p.userId, false);
+      });
+    });
+  }
+
+  /** Listens for revocations made anywhere (API, admin API, CLI) and cuts those sockets immediately. */
+  async listen(url: string): Promise<void> {
+    const c = new pg.Client({ connectionString: url, keepAlive: true });
+    c.on('notification', (n) => {
+      try {
+        const t = JSON.parse(n.payload ?? '{}') as Record<string, string>;
+        for (const kind of ['session', 'device', 'user']) if (t[kind]) this.io.in(`${kind}:${t[kind]}`).disconnectSockets(true);
+      } catch { log('error', 'bad_kick'); }
+    });
+    c.on('error', () => {});
+    c.on('end', () => {
+      if (this.closed) return;
+      // Revocations may have been missed: drop every socket. Phones reconnect and are checked again.
+      log('error', 'listener_lost');
+      this.io.disconnectSockets(true);
+      const retry = () => { if (!this.closed) this.listen(url).catch(() => setTimeout(retry, 2000)); };
+      setTimeout(retry, 1000);
+    });
+    try { await c.connect(); await c.query('LISTEN mehar_kick'); } catch (e) { c.removeAllListeners('end'); await c.end().catch(() => {}); throw e; }
+    this.listener = c;
+  }
+
+  async close() {
+    this.closed = true;
+    for (const t of this.timers) clearTimeout(t);
+    await this.io.close();
+    await this.listener?.end().catch(() => {});
+  }
+}
+
+/** nginx sits in front on the same machine and sets X-Real-IP; anything else is not trusted. */
+export const clientIp = (s: Socket) => {
+  const a = s.handshake.address;
+  const local = a === '127.0.0.1' || a === '::1' || a === '::ffff:127.0.0.1';
+  return (local && (s.handshake.headers['x-real-ip'] as string)) || a;
+};

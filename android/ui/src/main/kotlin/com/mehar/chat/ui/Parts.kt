@@ -1,0 +1,62 @@
+package com.mehar.chat.ui
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.mehar.chat.core.MessageState
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
+
+private val hues = listOf(0xFF0B7A5B, 0xFF1565C0, 0xFF8E24AA, 0xFFC2410C, 0xFF00838F, 0xFFAD1457).map { Color(it) }
+
+@Composable
+fun Avatar(name: String, id: String, size: Dp = 48.dp) = Box(Modifier.size(size).clip(CircleShape).background(hues[Math.floorMod(id.hashCode(), hues.size)]), Alignment.Center) {
+    Text(name.trim().take(1).uppercase(), color = Color.White, fontSize = (size.value * .42f).sp, fontWeight = FontWeight.SemiBold)
+}
+
+/** Clock, one tick, two ticks, two blue ticks, or a red mark. Drawn only from the stored state. */
+@Composable
+fun Ticks(state: MessageState, modifier: Modifier = Modifier) {
+    val grey = MaterialTheme.colorScheme.onSurfaceVariant; val blue = LocalChatColors.current.read; val red = MaterialTheme.colorScheme.error
+    val label = when (state) { MessageState.FAILED -> "Not sent"; MessageState.PENDING -> "Waiting"; MessageState.SENT -> "Sent"; MessageState.DELIVERED -> "Delivered"; MessageState.READ -> "Read" }
+    Canvas(modifier.size(18.dp, 12.dp).semantics { contentDescription = label }) {
+        val w = 1.6.dp.toPx(); val line = Stroke(w, cap = StrokeCap.Round); val h = size.height
+        fun tick(x: Float, c: Color) = drawPath(Path().apply { moveTo(x, h * .55f); lineTo(x + h * .3f, h * .85f); lineTo(x + h * .85f, h * .15f) }, c, style = line)
+        when (state) {
+            MessageState.PENDING -> { val c = Offset(size.width * .6f, h / 2); drawCircle(grey, h * .42f, c, style = line); drawLine(grey, c, c.copy(y = h * .28f), w); drawLine(grey, c, c.copy(x = c.x + h * .2f), w) }
+            MessageState.FAILED -> { val x = size.width * .6f; drawLine(red, Offset(x, h * .1f), Offset(x, h * .6f), w * 1.4f, StrokeCap.Round); drawCircle(red, w * .8f, Offset(x, h * .9f)) }
+            MessageState.SENT -> tick(size.width * .3f, grey)
+            MessageState.DELIVERED, MessageState.READ -> { val c = if (state == MessageState.READ) blue else grey; tick(w, c); tick(w + h * .42f, c) }
+        }
+    }
+}
+
+private val zone: ZoneId get() = ZoneId.systemDefault()
+private val time = DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT)
+private val date = DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM)
+fun clock(ms: Long): String = Instant.ofEpochMilli(ms).atZone(zone).format(time)
+fun dayOf(ms: Long): LocalDate = Instant.ofEpochMilli(ms).atZone(zone).toLocalDate()
+fun dayLabel(d: LocalDate): String = when (d) { LocalDate.now(zone) -> "Today"; LocalDate.now(zone).minusDays(1) -> "Yesterday"; else -> d.format(date) }
+fun listTime(ms: Long): String = if (ms == 0L) "" else dayOf(ms).let { if (it == LocalDate.now(zone)) clock(ms) else dayLabel(it) }

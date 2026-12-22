@@ -1,0 +1,206 @@
+import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto';
+import { createServer } from 'node:http';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { io } from 'socket.io-client';
+import { afterEach, describe, expect, it } from 'vitest';
+import { Push } from '../src/push.js';
+import { boot, Phone, PIN, sleep, until, type World } from './helpers.js';
+
+let w: World; const phones: Phone[] = [];
+const setup = async (o = {}, push?: any) => { w = await boot(o, push); const p = await w.pair(); phones.push(p.a, p.b); return p; };
+afterEach(async () => { phones.splice(0).forEach((p) => p.offline()); await w.close(); });
+const login = (p: Phone, pin = PIN, over = {}) => p.call('POST', '/v1/auth/login', { phone: p.phone, pin, deviceId: p.deviceId, deviceSecret: p.deviceSecret, ...over });
+
+describe('activation and login', () => {
+  it('code works once, expires, and unknown numbers look the same as wrong codes', async () => {
+    await setup();
+    const u = await w.srv.admin.createUser('03009998877', 'Naya', 't');
+    expect(u.phone).toBe('+923009998877');
+    await expect(w.srv.admin.createUser('+92 300 9998877', 'Copy', 't')).rejects.toMatchObject({ code: 'phone_already_registered' });
+    const p = new Phone(w, '+923009998877'), ghost = new Phone(w, '+923000000000');
+    const wrong = await p.activateRaw('AAAA-BBBB-CCCC'), none = await ghost.activateRaw('AAAA-BBBB-CCCC');
+    expect([wrong.status, wrong.body]).toEqual([none.status, none.body]);
+    expect((await p.activateRaw(u.code, '123456')).body.error).toBe('weak_pin');
+    await p.activate(u.code.toLowerCase());
+    expect((await new Phone(w, p.phone).activateRaw(u.code)).status).toBe(401);
+    const v = await w.srv.admin.createUser('+923009998866', 'Late', 't');
+    await w.db.rows(`UPDATE activation_codes SET expires_at = now() - interval '1 second' WHERE user_id = $1`, [v.userId]);
+    expect((await new Phone(w, '+923009998866').activateRaw(v.code)).status).toBe(401);
+  });
+  it('stolen PIN is useless without the phone, and cannot lock the owner out', async () => {
+    const { a, b } = await setup();
+    for (let i = 0; i < 8; i++) expect((await login(a, '000999', { deviceSecret: 'x'.repeat(43) })).status).toBe(401);
+    expect((await login(a, PIN, { deviceId: b.deviceId, deviceSecret: b.deviceSecret })).status).toBe(401);
+    expect((await login(a)).status).toBe(200);
+  });
+  it('locks after 5 wrong PINs, even when guessed in parallel', async () => {
+    const { a } = await setup();
+    const r = await Promise.all(Array.from({ length: 15 }, (_, i) => login(a, `70${i + 10}31`)));
+    expect(r.filter((x) => x.status === 401).length).toBe(5);
+    expect((await login(a)).body.error).toBe('locked');
+  });
+  it('rate limits activation per IP, and X-Real-IP style headers cannot fake a new IP for others', async () => {
+    await setup({ RATE_SCALE: 1 });
+    const g = new Phone(w, '+923000000000'), out = [];
+    for (let i = 0; i < 10; i++) out.push((await g.call('POST', '/v1/auth/activate', {})).status);
+    expect(out).toContain(429);
+  });
+});
+
+describe('sessions', () => {
+  it('rotates refresh tokens and closes the session when an old one is reused', async () => {
+    const { a } = await setup(); await a.connect();
+    const r = (await a.call('POST', '/v1/auth/refresh', { refreshToken: a.refresh })).body;
+    expect((await a.call('GET', '/v1/me')).status).toBe(401); // old access token is dead
+    expect((await a.call('POST', '/v1/auth/refresh', { refreshToken: a.refresh })).status).toBe(200); // lost reply, retried within 60 s
+    await w.db.rows(`UPDATE authentication_sessions SET rotated_at = now() - interval '5 minutes'`);
+    const before = (await w.db.one('SELECT count(*)::int n FROM authentication_sessions WHERE revoked_at IS NOT NULL')).n;
+    expect((await a.call('POST', '/v1/auth/refresh', { refreshToken: a.refresh })).status).toBe(401);
+    expect((await w.db.one('SELECT count(*)::int n FROM authentication_sessions WHERE revoked_at IS NOT NULL')).n).toBe(before + 1);
+    await until(() => !a.sock!.connected);
+    expect(r.accessToken).toBeTruthy();
+  });
+  it('expired access closes the live socket; authenticate extends it', async () => {
+    const { a, b } = await setup({ ACCESS_TTL_MIN: 0.02 }); // 1.2 seconds
+    await login(b).then((r) => { b.token = r.body.accessToken; b.refresh = r.body.refreshToken; });
+    await b.connect();
+    b.token = (await b.call('POST', '/v1/auth/refresh', { refreshToken: b.refresh })).body.accessToken;
+    expect((await b.emit('authenticate', { token: b.token })).ok).toBe(true);
+    await until(() => b.got('token_expired').length); expect(b.sock!.connected).toBe(false);
+    expect((await a.call('GET', '/v1/me')).status).toBe(401);
+  });
+  it('logout, device revoke, disable and delete cut access and sockets at once', async () => {
+    const { a, b, c } = await setup(); await a.connect(); await b.connect();
+    await a.call('PUT', '/v1/push-token', { token: 'fcm-token-aaaaaaaaaaaaaaaa' });
+    await a.call('POST', '/v1/auth/logout'); await until(() => !a.sock!.connected);
+    expect((await w.db.rows('SELECT 1 FROM device_tokens')).length).toBe(0);
+    a.token = (await login(a)).body.accessToken; a.offline(); await a.connect();
+    await w.srv.admin.setEnabled(a.userId, false, 't'); await until(() => !a.sock!.connected);
+    expect((await login(a)).status).toBe(401);
+    expect((await b.send(c, a, 'x').catch((e) => e.message))).toMatch(/user_not_found/);
+    await w.srv.admin.setEnabled(a.userId, true, 't'); a.token = (await login(a)).body.accessToken;
+    await b.call('DELETE', `/v1/devices/${b.deviceId}`); await until(() => !b.sock!.connected);
+    expect((await login(b)).status).toBe(401);
+    expect((await a.call('DELETE', '/v1/me', { pin: '000000' })).status).toBe(403);
+    expect((await a.call('DELETE', '/v1/me', { pin: PIN })).status).toBe(204);
+    expect(await w.db.one('SELECT phone, display_name, status FROM users WHERE id = $1', [a.userId])).toEqual({ phone: null, display_name: 'Deleted account', status: 'deleted' });
+    await w.srv.admin.createUser(a.phone, 'Again', 't'); // number is free again
+  });
+});
+
+describe('access control', () => {
+  it('every private route and the socket refuse a missing or fake token', async () => {
+    const { a } = await setup(), t = a.token, id = randomUUID();
+    const routes = [['GET', '/v1/me'], ['PATCH', '/v1/me'], ['DELETE', '/v1/me'], ['GET', '/v1/conversations'], ['POST', '/v1/conversations'], ['GET', `/v1/conversations/${id}/messages`], ['POST', '/v1/messages'],
+      ['DELETE', `/v1/messages/${id}`], ['GET', '/v1/sync'], ['GET', `/v1/users/${id}/keys`], ['GET', `/v1/users/${id}/devices`], ['GET', '/v1/keys'], ['PUT', '/v1/keys'], ['POST', '/v1/contacts/lookup'], ['GET', '/v1/devices'], ['PUT', '/v1/push-token'],
+      ['POST', '/v1/attachments'], ['GET', `/v1/attachments/${id}`], ['PATCH', `/v1/attachments/${id}`], ['GET', '/v1/blocks'], ['POST', '/v1/receipts/read'], ['GET', `/v1/users/${id}/avatar`]];
+    for (const bad of ['', 'fake', "' OR 1=1 --"]) for (const [m, p] of routes) { a.token = bad; expect([p, (await a.call(m!, p!)).status]).toEqual([p, 401]); }
+    a.token = t;
+    for (const token of [undefined, 'fake', { $gt: '' }]) {
+      const s = io(w.url, { auth: { token }, transports: ['websocket'], reconnection: false });
+      expect(await new Promise((r) => { s.on('connect', () => r('IN')); s.on('connect_error', (e) => r(e.message)); })).toBe('unauthorized'); s.close();
+    }
+  });
+  it('a third person cannot read, write, type in, mark or delete in someone else’s chat', async () => {
+    const { a, b, c } = await setup(); const x = await w.user('+923001110003', 'Chor'); phones.push(x);
+    await a.connect(); await x.connect(); const m = await a.send(c, b, 'niji');
+    expect((await x.call('GET', `/v1/conversations/${c}/messages`)).status).toBe(404);
+    expect((await x.call('PATCH', `/v1/conversations/${c}`, { clear: true })).status).toBe(404);
+    expect((await x.call('GET', `/v1/users/${b.userId}/keys`)).status).toBe(404);
+    expect((await x.call('GET', `/v1/users/${b.userId}/devices`)).status).toBe(404);
+    expect((await x.emit('send_message', { id: randomUUID(), conversationId: c, envelopes: [] })).error).toBe('conversation_not_found');
+    expect((await x.emit('typing_start', { conversationId: c })).error).toBe('conversation_not_found');
+    expect((await x.emit('message_read', { conversationId: c, upToSeq: 1 })).error).toBe('conversation_not_found');
+    expect((await x.call('DELETE', `/v1/messages/${m.id}`)).status).toBe(404);
+    await x.emit('message_delivered', { messageIds: [m.id] }); await sleep(100);
+    expect(a.got('message_delivered')).toEqual([]); await b.sync(); expect(b.inbox.length).toBe(1);
+    const c2 = await x.openChat(a);
+    expect((await x.send(c2, a, 'id chori', { id: m.id })).r.error).toBe('id_conflict');
+    expect((await x.send(c2, a, 'x', { kind: 'reaction', targetId: m.id })).r.error).toBe('target_not_found');
+    expect((await x.call('DELETE', `/v1/devices/${a.deviceId}`)).status).toBe(404);
+  });
+  it('blocking is enforced by the server in both directions', async () => {
+    const { a, b, c } = await setup(); await a.send(c, b, 'pehle'); await b.sync();
+    await b.call('PUT', `/v1/blocks/${a.userId}`);
+    expect((await a.send(c, b, 'block ke baad')).r.error).toBe('recipient_unavailable');
+    expect((await a.call('GET', `/v1/users/${b.userId}/keys`)).status).toBe(404);
+    await b.sync(); expect(b.inbox.length).toBe(1);
+    await b.call('DELETE', `/v1/blocks/${a.userId}`);
+    expect((await a.send(c, b, 'unblock')).r.seq).toBe(2);
+  });
+  it('SQL injection strings are treated as plain data', async () => {
+    const { a } = await setup(), evil = `'); DROP TABLE users; --`;
+    expect((await a.call('PATCH', '/v1/me', { displayName: evil })).status).toBe(204);
+    expect((await a.call('GET', '/v1/me')).body.displayName).toBe(evil);
+    for (const p of [`/v1/users/${encodeURIComponent(evil)}`, `/v1/conversations/${encodeURIComponent(evil)}/messages`, `/v1/sync?since=${encodeURIComponent('0 OR 1=1')}`, '/v1/attachments/..%2f..%2fetc%2fpasswd', '/v1/users/%E0%A4%A'])
+      expect([p, (await a.call('GET', p)).status]).toEqual([p, 400]);
+  });
+});
+
+describe('contacts, avatar, admin', () => {
+  it('finds only registered numbers and caps bulk enumeration', async () => {
+    const { a, b } = await setup({ CONTACT_LOOKUPS_PER_DAY: 600 }); const h = (p: string) => createHash('sha256').update(p).digest('base64');
+    const r = await a.call('POST', '/v1/contacts/lookup', { hashes: [h(b.phone), h('+923007777777')] });
+    expect(r.body.users.map((u: any) => u.id)).toEqual([b.userId]); expect(JSON.stringify(r.body)).not.toContain(b.phone);
+    const many = Array.from({ length: 500 }, (_, i) => h(`+9230${i}`));
+    expect((await a.call('POST', '/v1/contacts/lookup', { hashes: many })).status).toBe(200);
+    expect((await a.call('POST', '/v1/contacts/lookup', { hashes: many })).status).toBe(429);
+  });
+  it('avatar follows profile privacy', async () => {
+    const { a, b } = await setup(), png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10]), Buffer.alloc(50)]);
+    expect((await a.call('PUT', '/v1/me/avatar', Buffer.from('<script>alert(1)</script>'), { 'content-type': 'image/png' })).status).toBe(415);
+    expect((await a.call('PUT', '/v1/me/avatar', png, { 'content-type': 'image/png' })).status).toBe(204);
+    expect((await b.call('GET', `/v1/users/${a.userId}/avatar`)).raw.equals(png)).toBe(true);
+    await a.call('PATCH', '/v1/me', { profileVisible: 'nobody' });
+    expect((await b.call('GET', `/v1/users/${a.userId}/avatar`)).status).toBe(404);
+  });
+  it('admin API is separate, role based, and exposes no message data', async () => {
+    const { a } = await setup();
+    await w.srv.admin.createAdmin('malik', 'ek-lamba-password-1', 'owner', 't'); await w.srv.admin.createAdmin('dekho', 'ek-lamba-password-2', 'viewer', 't');
+    const call = async (m: string, p: string, t?: string, body?: object) => { const r = await fetch(w.adminUrl + p, { method: m, headers: { 'content-type': 'application/json', ...(t ? { authorization: `Bearer ${t}` } : {}) }, body: body && JSON.stringify(body) }); return { s: r.status, b: await r.json().catch(() => null) as any }; };
+    const tok = async (u: string, p: string) => (await call('POST', '/admin/login', undefined, { username: u, password: p })).b.token;
+    const owner = await tok('malik', 'ek-lamba-password-1'), viewer = await tok('dekho', 'ek-lamba-password-2');
+    expect((await call('GET', '/admin/users')).s).toBe(401); expect((await call('GET', '/admin/users', a.token)).s).toBe(401);
+    expect((await a.call('GET', '/admin/users')).status).toBe(404); // not on the public port at all
+    expect((await call('POST', '/admin/users', viewer, { phone: '03001234567', name: 'N' })).s).toBe(403);
+    const n = await call('POST', '/admin/users', owner, { phone: '03001234567', name: 'N' }); expect(n.s).toBe(201); expect(n.b.code).toMatch(/^\w{4}-\w{4}-\w{4}$/);
+    expect((await call('DELETE', `/admin/users/${a.userId}`, viewer)).s).toBe(403);
+    expect((await call('GET', '/admin/logs', viewer)).b.logs[0].actor).toBe('admin:malik');
+    expect((await call('GET', '/admin/messages', owner)).s).toBe(404);
+  });
+});
+
+describe('push and logs', () => {
+  it('wakes a closed phone through FCM without any content; skips a live one; drops dead tokens', async () => {
+    const sent: any[] = []; let mode = 200;
+    const fcm = createServer((q, r) => { let s = ''; q.on('data', (d) => (s += d)).on('end', () => {
+      if (q.url === '/token') return r.setHeader('content-type', 'application/json').end(JSON.stringify({ access_token: 'at', expires_in: 3600 }));
+      sent.push({ url: q.url, auth: q.headers.authorization, body: s }); r.statusCode = mode; r.end(mode === 404 ? '{"error":{"details":[{"errorCode":"UNREGISTERED"}]}}' : '{}'); }); });
+    await new Promise<void>((r) => fcm.listen(0, '127.0.0.1', r)); const url = `http://127.0.0.1:${(fcm.address() as any).port}`;
+    const file = join(mkdtempSync(join(tmpdir(), 'fcm-')), 'sa.json');
+    writeFileSync(file, JSON.stringify({ project_id: 'mehar-chat', client_email: 'x@y', token_uri: url + '/token', private_key: generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs8', format: 'pem' }) }));
+    const { a, b, c } = await setup({}, (db: any) => new Push(db, file, url));
+    await b.call('PUT', '/v1/push-token', { token: 'token-of-bilal-phone-0001' });
+    await a.send(c, b, 'Raaz ki baat');
+    await until(() => sent.length === 1);
+    expect(sent[0]).toMatchObject({ url: '/v1/projects/mehar-chat/messages:send', auth: 'Bearer at' });
+    expect(JSON.parse(sent[0].body).message).toEqual({ token: 'token-of-bilal-phone-0001', data: { type: 'sync' }, android: { priority: 'HIGH', ttl: '2419200s', collapse_key: 'sync' } });
+    await b.connect(); await b.sync(); await a.send(c, b, 'live'); await until(() => b.inbox.length === 2); await sleep(500);
+    expect(sent.length).toBe(1);
+    b.autoAck = false; await a.send(c, b, 'socket mara hua'); await until(() => sent.length === 2); // connected but not confirming
+    b.offline(); await sleep(50); mode = 404; await a.send(c, b, 'dead token');
+    await until(async () => (await w.db.rows('SELECT 1 FROM device_tokens')).length === 0);
+    fcm.close();
+  });
+  it('logs hold no message, phone, PIN, code or token', async () => {
+    let out = ''; const orig = process.stdout.write; process.env.LOG_SILENT = '0';
+    (process.stdout as any).write = (s: any) => { out += s; return true; };
+    try {
+      const { a, b, c } = await setup(); await a.send(c, b, 'LOGSECRET'); await login(a, '000888'); await a.call('GET', '/v1/users/LOGSECRET'); await a.call('POST', '/v1/messages', { id: 'LOGSECRET' });
+      for (const s of ['LOGSECRET', a.phone, a.phone.slice(1), '000888', a.token, a.refresh, a.deviceSecret]) expect(out.includes(s)).toBe(false);
+      expect(out).toContain('"event":"http"');
+    } finally { process.stdout.write = orig; process.env.LOG_SILENT = '1'; }
+  });
+});

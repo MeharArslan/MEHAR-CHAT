@@ -1,0 +1,408 @@
+package com.mehar.chat.core
+
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.*
+import java.io.IOException
+import java.util.UUID
+import kotlin.random.Random
+
+class PeerKey(val deviceId: String, val fingerprint: String, val verified: Boolean)
+class Fingerprints(val mine: String, val theirs: List<PeerKey>)
+private class OnHold : Exception()
+
+sealed interface FlushResult {
+    data object Done : FlushResult
+    data class RetryIn(val ms: Long) : FlushResult
+    data object NeedsLogin : FlushResult
+}
+
+/** 2 s, 4 s, 8 s ... up to 5 minutes, spread out so that phones do not all return at the same moment. */
+fun backoff(attempt: Int, random: Random = Random): Long {
+    val top = minOf(300_000L, 2_000L shl attempt.coerceIn(0, 8))
+    return top / 2 + random.nextLong(top / 2 + 1)
+}
+
+/**
+ * Sending, receiving and synchronizing. Holds no Android types.
+ * The database is the single source of truth: screens observe it and never wait for the network.
+ */
+class ChatEngine(
+    private val me: String,
+    private val api: Api,
+    private val store: Store,
+    private val crypto: E2ee,
+    private val now: () -> Long = System::currentTimeMillis,
+    /** Called after commit for a new message from the other person. */
+    private val onIncoming: suspend (Chat, Message) -> Unit = { _, _ -> },
+) {
+    private val state = Mutex()   // key material and message rows
+    private val sending = Mutex() // one sender, so order is kept
+    private val keys = Mutex()    // one key upload at a time
+    private var lastPending = 0L
+    private var failures = 0
+
+    // ---------- writing ----------
+
+    /** Saves the message and returns at once. Works without internet. */
+    suspend fun compose(chatId: String, text: String, replyTo: String? = null, files: List<FileRef> = emptyList(), forwarded: Boolean = false): String = state.withLock {
+        require(text.isNotBlank() || files.isNotEmpty())
+        val id = UUID.randomUUID().toString(); val t = now()
+        lastPending = maxOf(lastPending + 1, t)
+        val m = Message(id, chatId, me, true, null, PENDING_SORT_BASE + lastPending, t, MessageState.PENDING, text, replyTo, files, forwarded = forwarded)
+        store.atomically {
+            store.saveMessage(m)
+            store.saveOutbox(OutboxItem(id, chatId, "message", null, Content(text, replyTo, files, forwarded), lastPending))
+            store.chat(chatId)?.let { store.saveChat(it.showing(m).copy(draft = "", archived = false)) }
+        }
+        id
+    }
+
+    suspend fun edit(messageId: String, text: String) = follow(messageId, "edit", text) { m ->
+        require(m.mine && !m.deleted && text.isNotBlank()); m.copy(text = text, edited = true)
+    }
+    /** An empty emoji removes the reaction. */
+    suspend fun react(messageId: String, emoji: String) = follow(messageId, "reaction", emoji) { m -> require(!m.deleted); m.reacted(me, emoji) }
+
+    private suspend fun follow(targetId: String, kind: String, text: String, change: (Message) -> Message) = state.withLock {
+        val m = requireNotNull(store.message(targetId)) { "unknown message" }
+        check(m.seq != null) { "not sent yet" }
+        val changed = change(m); lastPending = maxOf(lastPending + 1, now())
+        store.atomically {
+            store.saveMessage(changed); refreshPreview(changed)
+            store.saveOutbox(OutboxItem(UUID.randomUUID().toString(), m.chatId, kind, targetId, Content(text), lastPending, undo = if (kind == "edit") m.text else m.reactions[me].orEmpty()))
+        }
+    }
+
+    suspend fun retry(messageId: String) = state.withLock {
+        val m = store.message(messageId) ?: return@withLock
+        if (m.state != MessageState.FAILED) return@withLock
+        lastPending = maxOf(lastPending + 1, now())
+        val again = m.copy(state = MessageState.PENDING, sortKey = PENDING_SORT_BASE + lastPending)
+        store.atomically {
+            store.saveMessage(again); refreshPreview(again)
+            store.saveOutbox(OutboxItem(m.id, m.chatId, "message", null, Content(m.text, m.replyTo, m.files, m.forwarded), lastPending))
+        }
+    }
+
+    suspend fun deleteForEveryone(messageId: String) {
+        val m = store.message(messageId) ?: return
+        if (m.seq == null) return state.withLock { store.atomically { store.removeOutbox(messageId); wipe(messageId) } }
+        api.deleteForEveryone(messageId)
+        state.withLock { store.atomically { wipe(messageId) } }
+    }
+
+    // ---------- sending ----------
+
+    /** Sends everything waiting, oldest first. Safe to call from anywhere, any number of times. */
+    suspend fun flush(): FlushResult = sending.withLock {
+        val blockedChats = HashSet<String>()
+        for (item in store.outbox()) {
+            if (item.chatId in blockedChats || store.chat(item.chatId)?.hold == true) continue
+            try { sendOne(item) }
+            catch (e: OnHold) { continue }
+            catch (e: SignedOut) { return FlushResult.NeedsLogin }
+            catch (e: IOException) { return FlushResult.RetryIn(backoff(failures++)) }
+            catch (e: ApiException) {
+                if (e.status == 429) return FlushResult.RetryIn(e.retryAfterMs ?: backoff(failures++))
+                fail(item)
+            }
+            // A key that does not check out must never be used. Later messages to that person wait for the user too.
+            catch (e: UntrustedKey) { fail(item); state.withLock { store.chat(item.chatId)?.let { store.saveChat(it.copy(securityNotice = true)) } }; blockedChats += item.chatId }
+        }
+        failures = 0
+        FlushResult.Done
+    }
+
+    private suspend fun sendOne(first: OutboxItem) {
+        var item = first
+        repeat(4) {
+            if (item.envelopes == null) item = seal(item)
+            if (store.chat(item.chatId)?.hold == true) throw OnHold()
+            try {
+                val r = api.send(item.id, item.chatId, item.kind, item.targetId, item.content.files.map { it.id }, item.envelopes!!)
+                state.withLock {
+                    store.atomically {
+                        store.removeOutbox(item.id)
+                        if (item.kind == "message") store.message(item.id)?.let { m ->
+                            val sent = m.copy(seq = r.seq, sortKey = r.seq, at = r.at, state = m.state.advance(MessageState.SENT))
+                            store.saveMessage(sent); refreshPreview(sent)
+                        }
+                        store.chat(item.chatId)?.let { store.saveChat(it.copy(lastSeq = maxOf(it.lastSeq, r.seq))) }
+                    }
+                }
+                return
+            } catch (e: ApiException) {
+                if (e.code != "device_mismatch") throw e
+                // The other person changed phone. Encrypt again for the phones that exist now; the message ID stays the same.
+                val peer = store.chat(item.chatId)!!.peerId
+                state.withLock { store.atomically { store.markDevicesStale(peer); store.markDevicesStale(me); item = item.sealed(null); store.saveOutbox(item) } }
+            }
+        }
+        throw IOException("device list keeps changing")
+    }
+
+    private suspend fun seal(item: OutboxItem): OutboxItem {
+        val peer = requireNotNull(store.chat(item.chatId)) { "unknown chat" }.peerId
+        val targets = ready(peer) + ready(me)
+        return state.withLock {
+            if (store.chat(item.chatId)?.hold == true) throw OnHold()
+            val plain = ContentCodec.encode(item.content, Binding(item.id, item.chatId, item.kind, item.targetId, me, listOf(peer, me)))
+            store.atomically {
+                val out = targets.map { d ->
+                    val list = store.sessions(d.deviceId)
+                    val s = crypto.encrypt(list.first(), plain)
+                    store.saveSessions(d.deviceId, listOf(s.session) + list.drop(1))
+                    Envelope(d.deviceId, s.type, s.ciphertext)
+                }
+                item.sealed(out).also { store.saveOutbox(it) }
+            }
+        }
+    }
+
+    /** Devices of a user, each with a working session. */
+    private suspend fun ready(userId: String): List<RemoteDevice> {
+        val list = deviceList(userId)
+        if (store.chats().any { it.peerId == userId && it.hold }) throw OnHold() // do not even start a session with an unaccepted key
+        for (d in list) {
+            if (store.sessions(d.deviceId).isNotEmpty()) continue
+            val b = api.bundles(userId, d.deviceId).singleOrNull() ?: throw IOException("device list changed")
+            if (!b.device.identity.contentEquals(d.identity)) throw UntrustedKey("identity changed for the same device")
+            state.withLock {
+                if (store.sessions(d.deviceId).isEmpty()) store.saveSessions(d.deviceId, listOf(crypto.startSession(account(), b)))
+            }
+        }
+        return list
+    }
+
+    private suspend fun deviceList(userId: String): List<RemoteDevice> {
+        store.devices(userId)?.let { return it }
+        val fresh = api.devices(userId)
+        return state.withLock {
+            val old = store.knownDevices(userId).associateBy { it.deviceId }
+            for (d in fresh) {
+                if (d.suite != crypto.suite) throw UntrustedKey("device uses another encryption protocol")
+                old[d.deviceId]?.let { if (!it.identity.contentEquals(d.identity)) throw UntrustedKey("identity changed for the same device") }
+            }
+            store.atomically {
+                store.saveDevices(userId, fresh)
+                if (userId != me && old.isNotEmpty() && fresh.any { it.deviceId !in old })
+                    {
+                    // Someone you had verified now has a key you have not: stop until you say it is fine.
+                    val stop = old.values.any { it.verified }
+                    store.chats().filter { it.peerId == userId }.forEach { store.saveChat(it.copy(securityNotice = true, hold = it.hold || stop)) }
+                }
+            }
+            fresh
+        }
+    }
+
+    private suspend fun account() = checkNotNull(store.account()) { "no local identity" }
+
+    private suspend fun fail(item: OutboxItem) = state.withLock {
+        store.atomically {
+            store.removeOutbox(item.id)
+            if (item.kind != "message") store.message(item.targetId!!)?.takeIf { !it.deleted }?.let { t ->
+                val back = if (item.kind == "edit") t.copy(text = item.undo.orEmpty()) else t.reacted(me, item.undo.orEmpty())
+                store.saveMessage(back); refreshPreview(back)
+            }
+            store.message(item.id)?.let { m -> val f = m.copy(state = MessageState.FAILED); store.saveMessage(f); refreshPreview(f) }
+        }
+    }
+
+    // ---------- receiving ----------
+
+    /** Catches up after being offline, after a push, or when a live event was missed. */
+    suspend fun sync() {
+        while (true) {
+            val r = api.sync(store.cursor())
+            if (r.reset) { refreshChats(); refreshReceipts() }
+            r.events.forEach { apply(it, live = false) }
+            receive(r.messages)
+            state.withLock { if (r.reset) store.saveCursor(r.cursor) }
+            if (!r.more) return
+        }
+    }
+
+    /** A live socket event. Returns false when something was missed and [sync] must run. */
+    suspend fun onEvent(type: String, data: JsonObject): Boolean {
+        if (type == "receive_message") { receive(listOf(Api.incoming(data))); return true }
+        val seq = data.long("seq") ?: return true
+        val cursor = store.cursor()
+        if (seq <= cursor) return true
+        if (seq != cursor + 1) return false
+        apply(ServerEvent(seq, type, data), live = true)
+        return true
+    }
+
+    private suspend fun apply(e: ServerEvent, live: Boolean) {
+        val p = e.payload
+        val chatId = p.str("conversationId")
+        if (chatId != null && store.chat(chatId) == null) refreshChats()
+        state.withLock {
+            store.atomically {
+                if (e.seq <= store.cursor()) return@atomically
+                when (e.type) {
+                    "message_delivered", "message_read" -> {
+                        val to = if (e.type == "message_read") MessageState.READ else MessageState.DELIVERED
+                        (p["messageIds"] as? JsonArray).orEmpty().forEach { x -> store.message(x.jsonPrimitive.content)?.let { m -> advance(m, to) } }
+                    }
+                    "message_deleted" -> p.str("messageId")?.let { wipe(it) }
+                    "devices_changed" -> p.str("userId")?.let { store.markDevicesStale(it) }
+                    "conversation_update" -> store.chat(chatId!!)?.let { c ->
+                        when (p.str("change")) {
+                            "read" -> store.saveChat(c.readUpTo(p.long("lastReadSeq") ?: 0))
+                            "settings" -> with(Api.Companion) {
+                                val cleared = p.long("clearedSeq") ?: 0
+                                var n = c.copy(pinnedAt = p.time("pinnedAt"), archived = p.bool("archived"), mutedUntil = p.time("mutedUntil"))
+                                if (cleared > c.clearedSeq) n = n.copy(clearedSeq = cleared).readUpTo(cleared).showing(store.clearMessages(c.id, cleared))
+                                store.saveChat(n)
+                            }
+                        }
+                    }
+                }
+                store.saveCursor(e.seq)
+            }
+        }
+    }
+
+    private suspend fun receive(list: List<IncomingMessage>) {
+        val done = ArrayList<String>()
+        try { for (m in list) { receiveOne(m); done += m.id } }
+        finally { if (done.isNotEmpty()) runCatching { api.delivered(done) }.onFailure { if (it !is IOException && it !is ApiException && it !is SignedOut) throw it } }
+    }
+
+    private suspend fun receiveOne(m: IncomingMessage) {
+        if (store.wasSeen(m.id)) return // the confirmation was lost, not the message
+        if (store.chat(m.chatId) == null) refreshChats()
+        val device = findDevice(m.senderId, m.senderDeviceId) // may need the network, so outside the lock
+        var fresh: Message? = null
+        state.withLock {
+            if (store.wasSeen(m.id)) return
+            val chat = store.chat(m.chatId) ?: throw IOException("chat not known yet")
+            var opened: Opened? = null; var content: Content? = null
+            try {
+                if (device == null || (m.senderId != chat.peerId && m.senderId != me)) throw CannotDecrypt("unknown sender")
+                opened = crypto.decrypt(account(), store.sessions(m.senderDeviceId), device, m.type, m.ciphertext)
+                content = ContentCodec.decode(opened.plaintext, Binding(m.id, m.chatId, m.kind, m.targetId, m.senderId, emptyList()), me)
+            } catch (_: CannotDecrypt) {} catch (_: UntrustedKey) {} catch (_: BadContent) {}
+
+            store.atomically {
+                opened?.let { o -> o.account?.let { store.saveAccount(it) }; store.saveSessions(m.senderDeviceId, o.sessions) }
+                store.markSeen(m.id)
+                val mine = m.senderId == me
+                when (m.kind) {
+                    "message" -> if (m.seq > chat.clearedSeq) {
+                        val row = Message(m.id, m.chatId, m.senderId, mine, m.seq, m.seq, m.at, if (mine) MessageState.SENT else MessageState.DELIVERED,
+                            content?.text.orEmpty(), content?.replyTo, content?.files.orEmpty(), forwarded = content?.forwarded ?: false, unreadable = content == null)
+                        store.saveMessage(row)
+                        var c = chat.copy(lastSeq = maxOf(chat.lastSeq, m.seq), archived = false)
+                        if (!mine && m.seq > c.lastReadSeq) { c = c.copy(unread = c.unread + 1); fresh = row }
+                        store.saveChat(if (row.at >= c.lastAt) c.showing(row) else c)
+                    }
+                    // Checked here as well: the phone does not rely on the server for who may change a message.
+                    "edit" -> if (content != null) store.message(m.targetId!!)?.let { t ->
+                        if (t.senderId == m.senderId && !t.deleted) { val n = t.copy(text = content.text, edited = true); store.saveMessage(n); refreshPreview(n) }
+                    }
+                    "reaction" -> if (content != null) store.message(m.targetId!!)?.let { t -> if (!t.deleted) store.saveMessage(t.reacted(m.senderId, content.text)) }
+                }
+            }
+        }
+        fresh?.let { onIncoming(store.chat(m.chatId)!!, it) }
+    }
+
+    private suspend fun findDevice(userId: String, deviceId: String): RemoteDevice? {
+        store.knownDevices(userId).firstOrNull { it.deviceId == deviceId }?.let { return it }
+        state.withLock { store.markDevicesStale(userId) }
+        return try { deviceList(userId).firstOrNull { it.deviceId == deviceId } } catch (e: ApiException) { null } catch (e: UntrustedKey) { null }
+    }
+
+    suspend fun markRead(chatId: String) {
+        val c = store.chat(chatId) ?: return
+        val upTo = c.lastSeq
+        if (upTo <= c.lastReadSeq && c.unread == 0) return
+        state.withLock { store.chat(chatId)?.let { store.saveChat(it.readUpTo(upTo)) } }
+        api.read(chatId, upTo)
+    }
+
+    // ---------- verification ----------
+
+    /** This phone's own key and the person's keys, as text to compare face to face or on a call. */
+    suspend fun fingerprints(chatId: String): Fingerprints {
+        val peer = requireNotNull(store.chat(chatId)).peerId
+        val list = deviceList(peer)
+        return Fingerprints(crypto.fingerprint(identity()), list.map { PeerKey(it.deviceId, crypto.fingerprint(it.identity), it.verified) })
+    }
+    /** The person confirmed that [fingerprint] is what the other phone shows. Fails if the key changed while comparing. */
+    suspend fun setVerified(chatId: String, deviceId: String, fingerprint: String, verified: Boolean) = state.withLock {
+        val d = store.knownDevices(requireNotNull(store.chat(chatId)).peerId).first { it.deviceId == deviceId }
+        check(crypto.fingerprint(d.identity) == fingerprint) { "key changed" }
+        store.setVerified(deviceId, verified)
+    }
+    /** The person has seen the warning and wants to go on. New keys stay unverified. */
+    suspend fun acceptNewKeys(chatId: String) = state.withLock {
+        store.atomically {
+            val peer = requireNotNull(store.chat(chatId)).peerId
+            val now = store.devices(peer).orEmpty().map { it.deviceId }.toSet()
+            // Forget marks on phones that are gone, so accepting once is enough.
+            store.knownDevices(peer).filter { it.verified && it.deviceId !in now }.forEach { store.setVerified(it.deviceId, false) }
+            store.chat(chatId)?.let { store.saveChat(it.copy(securityNotice = false, hold = false)) }
+        }
+    }
+    private suspend fun identity() = checkNotNull(store.identity()) { "no local identity" }
+
+    // ---------- lists and keys ----------
+
+    suspend fun refreshChats() {
+        val remote = api.chats()
+        state.withLock {
+            store.atomically {
+                for (r in remote) {
+                    val c = store.chat(r.id) ?: Chat(r.id, r.peerId, r.name, lastAt = r.lastAt ?: 0)
+                    store.saveChat(c.copy(name = r.name, lastSeq = maxOf(c.lastSeq, r.lastSeq), clearedSeq = r.clearedSeq, pinnedAt = r.pinnedAt, archived = r.archived, mutedUntil = r.mutedUntil).readUpTo(r.lastReadSeq))
+                }
+            }
+        }
+    }
+
+    /** After a very long absence the event feed is gone, so ticks are rebuilt from the server's receipts. */
+    private suspend fun refreshReceipts() {
+        for (c in store.chats()) for (r in api.receipts(c.id, Long.MAX_VALUE shr 11)) state.withLock {
+            store.atomically {
+                if (r.deleted) wipe(r.id)
+                else store.message(r.id)?.let { m -> if (m.mine) advance(m, if (r.read) MessageState.READ else if (r.delivered) MessageState.DELIVERED else MessageState.SENT) }
+            }
+        }
+        for (u in store.chats().map { it.peerId } + me) state.withLock { store.markDevicesStale(u) }
+    }
+
+    /** Keeps enough one-time keys on the server. The new private halves are saved before the public halves are uploaded. */
+    suspend fun topUpKeys(target: Int = 50, rotateReusable: Boolean = false) {
+        keys.withLock {
+            val left = api.oneTimeKeysLeft()
+            if (left >= target / 2 && !rotateReusable) return
+            val u = state.withLock { crypto.moreKeys(account(), (target - left).coerceAtLeast(0), rotateReusable).also { store.saveAccount(it.state) } }
+            api.uploadKeys(u.keys)
+            // Only now: if the reply was lost, the same keys are offered again next time instead of new ones.
+            state.withLock { store.saveAccount(crypto.markPublished(account())) }
+        }
+    }
+
+    // ---------- helpers, always called inside the lock ----------
+
+    private suspend fun advance(m: Message, to: MessageState) {
+        val n = m.copy(state = m.state.advance(to))
+        if (n.state != m.state) { store.saveMessage(n); refreshPreview(n) }
+    }
+    private suspend fun wipe(id: String) {
+        val m = store.message(id) ?: return
+        val n = m.copy(text = "", files = emptyList(), reactions = emptyMap(), replyTo = null, deleted = true, unreadable = false)
+        store.saveMessage(n); refreshPreview(n)
+    }
+    private suspend fun refreshPreview(m: Message) { store.chat(m.chatId)?.let { if (it.lastMessageId == m.id) store.saveChat(it.showing(m)) } }
+}
+
+private fun Chat.showing(m: Message?) = if (m == null) copy(lastText = "", lastMine = false, lastState = null, lastMessageId = null)
+    else copy(lastText = preview(m), lastAt = m.at, lastMine = m.mine, lastState = if (m.mine) m.state else null, lastMessageId = m.id)
+private fun Chat.readUpTo(seq: Long) = if (seq < lastReadSeq) this else copy(lastReadSeq = seq, unread = if (seq >= lastSeq) 0 else unread)
+private fun Message.reacted(who: String, emoji: String) = copy(reactions = if (emoji.isEmpty()) reactions - who else reactions + (who to emoji))

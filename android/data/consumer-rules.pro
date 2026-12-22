@@ -1,0 +1,4 @@
+-keep class io.socket.** { *; }
+-dontwarn org.conscrypt.**
+-dontwarn org.bouncycastle.**
+-dontwarn org.openjsse.**

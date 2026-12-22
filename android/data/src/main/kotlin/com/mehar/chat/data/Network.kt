@@ -1,0 +1,76 @@
+package com.mehar.chat.data
+
+import com.mehar.chat.core.*
+import io.socket.client.IO
+import io.socket.client.Socket
+import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
+import okhttp3.*
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+/** No logging interceptor on purpose: requests hold tokens and ciphertext. */
+class OkHttpPort(private val baseUrl: String) : HttpPort {
+    private val client = OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).writeTimeout(30, TimeUnit.SECONDS).build()
+    override suspend fun call(method: String, path: String, bearer: String?, json: String?): HttpReply = suspendCancellableCoroutine { cont ->
+        val body = json?.toRequestBody(JSON) ?: if (method == "POST" || method == "PUT" || method == "PATCH") ByteArray(0).toRequestBody() else null
+        val call = client.newCall(Request.Builder().url(baseUrl + path).method(method, body).apply { bearer?.let { header("Authorization", "Bearer $it") } }.build())
+        cont.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) { if (cont.isActive) cont.resumeWithException(e) }
+            override fun onResponse(call: Call, response: Response) {
+                val r = try { response.use { HttpReply(it.code, it.body?.string().orEmpty()) } } catch (e: IOException) { if (cont.isActive) cont.resumeWithException(e); return }
+                if (cont.isActive) cont.resume(r)
+            }
+        })
+    }
+    private companion object { val JSON = "application/json".toMediaType() }
+}
+
+sealed interface Live {
+    data class Event(val type: String, val data: JsonObject) : Live
+    data object Connected : Live
+    data object SignedOutByServer : Live
+}
+
+/** The live connection. Runs only while the app is on screen; in the background FCM takes over. */
+class LiveSocket(private val baseUrl: String, private val api: Api, private val creds: CredentialStore) {
+    @Volatile private var socket: Socket? = null
+
+    /** Stays connected until cancelled. */
+    suspend fun run(onLive: suspend (Live) -> Unit) {
+        var attempt = 0
+        while (currentCoroutineContext().isActive) {
+            val c = creds.load() ?: return
+            val inbox = Channel<Any>(Channel.UNLIMITED)
+            val s = IO.socket(baseUrl, IO.Options().apply { forceNew = true; reconnection = false; transports = arrayOf("websocket"); auth = mapOf("token" to c.accessToken) })
+            s.on("ready") { inbox.trySend(Live.Connected) }
+            s.on(Socket.EVENT_CONNECT_ERROR) { a -> inbox.trySend(Closed((a.firstOrNull() as? JSONObject)?.optString("message") == "unauthorized")) }
+            s.on(Socket.EVENT_DISCONNECT) { inbox.trySend(Closed(false)) }
+            s.on("token_expired") { inbox.trySend(Closed(true)) }
+            for (e in EVENTS) s.on(e) { a -> (a.firstOrNull() as? JSONObject)?.let { inbox.trySend(Live.Event(e, Json.parseToJsonElement(it.toString()).jsonObject)) } }
+            var renew = false
+            try {
+                s.connect(); socket = s
+                for (x in inbox) { if (x is Closed) { renew = x.renew; break }; if (x is Live.Connected) attempt = 0; onLive(x as Live) }
+            } finally { socket = null; s.off(); s.disconnect() }
+            try {
+                if (renew) { api.renew(c.accessToken); if (attempt++ > 2) delay(backoff(attempt)) } else delay(backoff(attempt++))
+            } catch (e: SignedOut) { onLive(Live.SignedOutByServer); return } catch (e: IOException) { delay(backoff(attempt++)) } catch (e: ApiException) { delay(backoff(attempt++)) }
+        }
+    }
+
+    /** Best effort: a lost typing signal does not matter. */
+    fun typing(chatId: String, on: Boolean) { socket?.emit(if (on) "typing_start" else "typing_stop", JSONObject().put("conversationId", chatId)) }
+
+    private class Closed(val renew: Boolean)
+    private companion object { val EVENTS = listOf("receive_message", "message_delivered", "message_read", "message_deleted", "conversation_update", "devices_changed", "typing_start", "typing_stop", "user_online", "user_offline") }
+}

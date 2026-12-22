@@ -1,0 +1,130 @@
+package com.mehar.chat.core
+
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.runBlocking
+import java.io.IOException
+import java.net.URI
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse
+import java.util.concurrent.TimeUnit
+import kotlin.test.*
+
+/** Two (or more) app engines against the real MEHAR CHAT server. Skipped unless MEHAR_TEST_URL and MEHAR_TEST_CLI are set. */
+open class RealServerTest {
+    protected open fun crypto(): E2ee = CounterDouble()
+    protected val url: String? = System.getenv("MEHAR_TEST_URL"); private val cli = System.getenv("MEHAR_TEST_CLI")
+    protected val client = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build() // like OkHttp on plain http
+
+    /** How the network misbehaves. */
+    class Net { var offline = false; var loseNextReplyOf: String? = null; var calls = 0 }
+    protected inner class Phone(val phone: String) {
+        val net = Net(); val creds = MemoryCredentials(); val store = MemoryStore(); var crypto = crypto(); val incoming = ArrayList<String>()
+        val api = Api({ method, path, bearer, json ->
+            if (net.offline) throw IOException("offline"); net.calls++
+            val b = HttpRequest.newBuilder(URI(url + path)).method(method, if (json == null) HttpRequest.BodyPublishers.noBody() else HttpRequest.BodyPublishers.ofString(json))
+            if (json != null) b.header("content-type", "application/json"); if (bearer != null) b.header("authorization", "Bearer $bearer")
+            val r = client.send(b.build(), HttpResponse.BodyHandlers.ofString())
+            if (net.loseNextReplyOf?.let { "$method $path".startsWith(it) } == true) { net.loseNextReplyOf = null; throw IOException("reply lost") }
+            HttpReply(r.statusCode(), r.body())
+        }, creds)
+        lateinit var engine: ChatEngine
+        suspend fun activate(code: String) { val a = crypto.createAccount(20); store.saveAccount(a.state); store.saveIdentity(a.identity); api.activate(phone, code, "739154", "Test", crypto.suite, a); store.saveAccount(crypto.markPublished(store.account()!!)); boot() }
+        fun boot() { engine = ChatEngine(creds.c!!.userId, api, store, crypto, onIncoming = { _, m -> incoming += m.text }) }
+        suspend fun ok() = assertEquals(FlushResult.Done, engine.flush())
+        suspend fun chatWith(p: Phone) = api.openChat(p.creds.c!!.userId).also { engine.refreshChats() }
+        fun texts(c: String) = store.list(c).map { it.text }
+    }
+    protected fun cli(vararg a: String): String {
+        val p = ProcessBuilder(cli.split(" ") + a).redirectErrorStream(true).start(); val o = p.inputStream.bufferedReader().readText()
+        assertTrue(p.waitFor(20, TimeUnit.SECONDS) && p.exitValue() == 0, o); return o
+    }
+    protected fun code(o: String) = Regex("code: '([^']+)'").find(o)!!.groupValues[1]
+    private var n = (System.nanoTime() % 1_000_000).toInt() * 100
+    protected suspend fun person(): Phone { val num = "+9231" + (n++).toString().padStart(8, '0').takeLast(8); return Phone(num).apply { activate(code(cli("create-user", num, "Test"))) } }
+    protected fun real(block: suspend () -> Unit) { if (url == null) { println("SKIPPED: no server"); return }; runBlocking { block() } }
+
+    @Test fun fullConversationWithTicks() = real {
+        val a = person(); val b = person(); val c = a.chatWith(b)
+        val id = a.engine.compose(c, "Salam"); a.ok()
+        assertEquals(MessageState.SENT, a.store.message(id)!!.state)
+        b.engine.sync(); assertEquals(listOf("Salam"), b.texts(c)); assertEquals(1, b.store.chat(c)!!.unread)
+        a.engine.sync(); assertEquals(MessageState.DELIVERED, a.store.message(id)!!.state)
+        b.engine.markRead(c); a.engine.sync(); assertEquals(MessageState.READ, a.store.chat(c)!!.lastState); assertEquals(0, b.store.chat(c)!!.unread)
+        b.engine.compose(c, "Walaikum", replyTo = id); b.ok(); a.engine.sync(); assertEquals(id, a.store.list(c).last().replyTo)
+        a.engine.edit(id, "Salam bhai"); b.engine.react(id, "❤️"); a.ok(); b.ok(); a.engine.sync(); b.engine.sync()
+        assertEquals("Salam bhai" to true, b.store.message(id)!!.let { it.text to it.edited }); assertEquals(1, a.store.message(id)!!.reactions.size)
+        b.engine.react(id, ""); b.ok(); a.engine.sync(); assertEquals(0, a.store.message(id)!!.reactions.size)
+        a.engine.deleteForEveryone(id); b.engine.sync(); assertTrue(b.store.message(id)!!.let { it.deleted && it.text == "" })
+        assertEquals(listOf("Salam"), b.incoming)
+    }
+    @Test fun lostReplyDoesNotDuplicate() = real {
+        val a = person(); val b = person(); val c = a.chatWith(b)
+        a.engine.compose(c, "ek dafa"); a.net.loseNextReplyOf = "POST /v1/messages"
+        assertIs<FlushResult.RetryIn>(a.engine.flush()); a.boot() /* app restarted */; a.ok()
+        b.net.loseNextReplyOf = "POST /v1/receipts/delivered"; b.engine.sync(); b.boot(); b.engine.sync()
+        assertEquals(listOf("ek dafa"), b.texts(c)); assertEquals(listOf("ek dafa"), b.incoming); assertEquals(1, b.store.chat(c)!!.unread)
+    }
+    @Test fun offlineQueueKeepsOrder() = real {
+        val a = person(); val b = person(); val c = a.chatWith(b); a.net.offline = true
+        repeat(30) { a.engine.compose(c, "m$it") }; assertIs<FlushResult.RetryIn>(a.engine.flush()); a.boot(); a.net.offline = false; a.ok(); b.engine.sync()
+        assertEquals(List(30) { "m$it" }, b.texts(c)); assertEquals(List(30) { it + 1L }, a.store.list(c).map { it.seq })
+    }
+    @Test fun crashDuringReceiveLosesNothing() = real {
+        val a = person(); val b = person(); val c = a.chatWith(b); repeat(3) { a.engine.compose(c, "m$it") }; a.ok()
+        b.engine.refreshChats(); b.engine.sync(); a.engine.compose(c, "crash"); a.ok()
+        b.store.crashBeforeCommit = true; assertFailsWith<IllegalStateException> { b.engine.sync() }
+        b.boot(); b.engine.sync(); assertEquals("crash", b.texts(c).last()); assertTrue(b.store.list(c).none { it.unreadable })
+    }
+    @Test fun crashDuringSendingNeverReusesAKey() = real {
+        val a = person(); val b = person(); val c = a.chatWith(b); a.engine.compose(c, "pehla"); a.ok(); a.engine.compose(c, "dusra")
+        a.store.crashBeforeCommit = true; assertFailsWith<IllegalStateException> { a.engine.flush() }
+        a.boot(); a.ok(); b.engine.sync(); assertEquals(listOf("pehla", "dusra"), b.texts(c)); assertTrue(b.store.list(c).none { it.unreadable })
+    }
+    @Test fun newPhoneIsNoticedAndMessageReEncrypted() = real {
+        val a = person(); val b = person(); val c = a.chatWith(b); a.engine.compose(c, "purana"); a.ok(); b.engine.sync()
+        val b2 = Phone(b.phone); b2.activate(code(cli("code", b.phone, "recovery")))
+        val id = a.engine.compose(c, "naya phone"); a.ok(); b2.engine.sync()
+        assertEquals(listOf("naya phone"), b2.texts(c)); assertTrue(a.store.chat(c)!!.securityNotice); assertFalse(a.store.chat(c)!!.hold); assertEquals(id, b2.store.list(c).single().id)
+        assertFailsWith<SignedOut> { b.engine.sync() }
+    }
+    @Test fun messageFromAPhoneThatIsGoneStillOpens() = real {
+        val a = person(); val b = person(); val c = a.chatWith(b); b.engine.refreshChats(); b.engine.compose(c, "salam"); b.ok(); a.engine.sync()
+        b.engine.compose(c, "aakhri"); b.ok(); Phone(b.phone).activate(code(cli("code", b.phone, "recovery")))
+        a.engine.compose(c, "jawab"); a.ok(); a.engine.sync(); assertTrue("aakhri" in a.texts(c), a.texts(c).toString())
+    }
+    @Test fun bothSidesAtOnce() = real {
+        val a = person(); val b = person(); val c = a.chatWith(b); b.engine.refreshChats()
+        repeat(10) { a.engine.compose(c, "a$it"); b.engine.compose(c, "b$it") }
+        kotlinx.coroutines.coroutineScope { listOf(async(kotlinx.coroutines.Dispatchers.IO) { a.ok() }, async(kotlinx.coroutines.Dispatchers.IO) { b.ok() }, async(kotlinx.coroutines.Dispatchers.IO) { a.engine.sync() }).awaitAll() }
+        a.engine.sync(); b.engine.sync(); assertEquals(20, a.texts(c).size); assertEquals(a.store.list(c).map { it.id }, b.store.list(c).map { it.id }); assertTrue((a.store.list(c) + b.store.list(c)).none { it.unreadable })
+    }
+    @Test fun blockedMessageFailsAndCanBeRetried() = real {
+        val a = person(); val b = person(); val c = a.chatWith(b); a.engine.compose(c, "1"); a.ok()
+        val http = { m: String -> client.send(HttpRequest.newBuilder(URI("$url/v1/blocks/${a.creds.c!!.userId}")).header("authorization", "Bearer ${b.creds.c!!.accessToken}").method(m, HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString()).statusCode() }
+        assertEquals(204, http("PUT")); val id = a.engine.compose(c, "2"); a.ok(); assertEquals(MessageState.FAILED, a.store.message(id)!!.state)
+        val first = a.store.list(c).first().id; a.engine.edit(first, "badla"); a.ok(); assertEquals("1", a.store.message(first)!!.text) // refused edit is undone
+        assertEquals(204, http("DELETE")); a.engine.retry(id); a.ok(); b.engine.sync(); assertEquals(listOf("1", "2"), b.texts(c))
+    }
+    @Test fun verifiedPersonWithNewKeyIsHeldUntilAccepted() = real {
+        val a = person(); val b = person(); val c = a.chatWith(b); b.engine.refreshChats(); a.engine.compose(c, "1"); a.ok(); b.engine.sync()
+        val mine = a.engine.fingerprints(c); val his = b.engine.fingerprints(c)
+        assertEquals(mine.mine, his.theirs.single().fingerprint); assertEquals(his.mine, mine.theirs.single().fingerprint) // both phones show the same
+        val k = mine.theirs.single(); assertFailsWith<IllegalStateException> { a.engine.setVerified(c, k.deviceId, "something else", true) }
+        a.engine.setVerified(c, k.deviceId, his.mine, true); assertTrue(a.engine.fingerprints(c).theirs.single().verified)
+        val b2 = Phone(b.phone); b2.activate(code(cli("code", b.phone, "recovery")))
+        val id = a.engine.compose(c, "raaz"); a.ok(); a.ok()
+        assertEquals(MessageState.PENDING, a.store.message(id)!!.state); assertTrue(a.store.chat(c)!!.let { it.hold && it.securityNotice })
+        b2.engine.sync(); assertEquals(emptyList(), b2.texts(c)) // nothing reached the new phone
+        a.engine.acceptNewKeys(c); a.ok(); b2.engine.sync(); assertEquals(listOf("raaz"), b2.texts(c))
+        assertFalse(a.engine.fingerprints(c).theirs.single().verified); a.engine.compose(c, "2"); a.ok(); assertFalse(a.store.chat(c)!!.hold)
+    }
+    @Test fun chatSettingsClearAndKeyTopUp() = real {
+        val a = person(); val b = person(); val c = a.chatWith(b); repeat(3) { a.engine.compose(c, "m$it") }; a.ok(); b.engine.sync()
+        b.api.updateChat(c, pinned = true, mutedUntil = 1893456000000, clear = true); b.engine.sync()
+        assertEquals(emptyList(), b.texts(c)); b.store.chat(c)!!.let { assertNotNull(it.pinnedAt); assertEquals(1893456000000, it.mutedUntil); assertEquals(0, it.unread); assertEquals("", it.lastText) }
+        b.api.updateChat(c, unmute = true); b.engine.sync(); assertNull(b.store.chat(c)!!.mutedUntil)
+        b.engine.topUpKeys(); assertEquals(50, b.api.oneTimeKeysLeft())
+    }
+}

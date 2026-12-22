@@ -1,0 +1,15 @@
+node_modules/
+dist/
+.env
+*.dump
+fcm*.json
+*.jks
+keystore.properties
+
+android/.gradle/
+android/**/build/
+android/local.properties
+android/build.log
+android/olm/native/target/
+android/olm/jniLibs/
+build.log

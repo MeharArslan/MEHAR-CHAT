@@ -1,0 +1,34 @@
+{
+  "name": "mehar-chat-backend",
+  "version": "0.3.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.test.json",
+    "start": "node dist/main.js",
+    "migrate": "node dist/cli.js migrate",
+    "admin": "node dist/cli.js",
+    "test": "bash test/with-postgres.sh vitest run"
+  },
+  "dependencies": {
+    "argon2": "^0.45.3",
+    "express": "^5.3.0",
+    "jose": "^6.3.1",
+    "pg": "^8.23.1",
+    "socket.io": "^4.8.4",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@matrix-org/olm": "^3.2.15",
+    "@types/express": "^5.0.6",
+    "@types/node": "^22.20.8",
+    "@types/pg": "^8.23.1",
+    "socket.io-client": "^4.8.4",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
+  }
+}
