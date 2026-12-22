@@ -23,7 +23,21 @@ def wait(s, sec=30, exact=False):
         time.sleep(.5)
     shot('missing'); raise SystemExit(f'NOT FOUND on screen: {s!r}\nscreen: {words()}\n' + sh('adb', 'logcat', '-d', '-s', 'AndroidRuntime:E', check=False)[-5000:])
 def tap(b): adb('input', 'tap', str((b[0] + b[2]) // 2), str((b[1] + b[3]) // 2)); time.sleep(.6)
-def write(label, text): tap(wait(label)); adb('input', 'text', text.replace(' ', '%s')); time.sleep(.5)
+def focused(): return 'focused="true"' in ''.join(l for l in re.findall(r'<node [^>]*EditText[^>]*>', adb('cat', '/sdcard/u.xml')))
+def still(get):
+    # Wait until it stops moving (keyboard and dialogs are animated).
+    a = get()
+    for _ in range(20):
+        time.sleep(.3); b = get()
+        if a == b: return a
+        a = b
+    return a
+def typein(get, text):
+    for _ in range(4):
+        tap(still(get)); time.sleep(.5); nodes()
+        if focused(): adb('input', 'text', text.replace(' ', '%s')); time.sleep(.5); return
+    raise SystemExit('text field does not take focus: ' + str(words()))
+def write(label, text): typein(lambda: wait(label), text)
 def back(): adb('input', 'keyevent', '4'); time.sleep(.8)
 def start(p): adb('am', 'start', '-W', '-n', f'{p}/{ACT}'); time.sleep(1.5)
 def shot(name):
@@ -43,7 +57,14 @@ ca, cb = person('+923001110001', 'Ali'), person('+923001110002', 'Bilal')
 activate(A, '03001110001', ca); ok('debug build: activation, Keystore, Olm keys')
 activate(B, '03001110002', cb); ok('optimised build: activation')
 start(A); tap(wait('New chat')); write('Mobile number', '03001110002'); tap(wait('Start chat')); wait('Bilal')
-def send(t): write('Message', t) if find('Message', True) else (tap(next(b for x, _, c, b in nodes() if 'EditText' in c)), adb('input', 'text', t.replace(' ', '%s'))); tap(wait('Send', exact=True))
+def field():
+    end = time.time() + 20
+    while time.time() < end:
+        l = [b for x, _, c, b in nodes() if 'EditText' in c]
+        if l and find('Back', True): return l[-1]
+        time.sleep(.5)
+    shot('missing'); raise SystemExit('chat is not open: ' + str(words()))
+def send(t): typein(field, t); tap(still(lambda: wait('Send', exact=True)))
 send('Salam SECRET1'); wait('Salam SECRET1'); wait('Sent', exact=True); ok('message sent, one tick')
 start(B); wait('Salam SECRET1'); shot('list'); ok('received and decrypted by the other install'); tap(wait('Ali')); wait('Salam SECRET1'); time.sleep(2); send('Walaikum SECRET2'); wait('Sent', exact=True)
 start(A); wait('Walaikum SECRET2'); wait('Read', exact=True); shot('chat'); ok('reply received, blue ticks')
