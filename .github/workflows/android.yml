@@ -148,11 +148,13 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: internal-test-apks, path: android/app/build/outputs/apk/, retention-days: 1 }
 
+  # About 100 of the account's free minutes. Only for a version that is to be given out: write [test] in the commit message, or start it by hand.
   emulator:
     needs: test-apks
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[test]')
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    strategy: { fail-fast: false, matrix: { include: [{ api: 34, part: chat }, { api: 34, part: features }, { api: 29, part: chat }, { api: 36, part: features }, { api: 36, part: push }] } }
+    strategy: { fail-fast: false, matrix: { include: [{ api: 29, part: chat }, { api: 36, part: features }, { api: 36, part: push }] } }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

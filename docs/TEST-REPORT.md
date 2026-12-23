@@ -48,3 +48,7 @@ Changed: selection bar with a reaction pill in place of the list of options; pre
 Server tests: special privacy refused to others, wrong tries end a code, a background connection receives and is not online. Emulator tests: selection on photo, caption, beside the bubble and on a voice message, a second message added by tap; two ticks and a notification with the app closed; special privacy switches in the app and in the database.
 
 Not tested: how long phone makers (Vivo, Xiaomi, Oppo, Samsung) let the background connection live. Two physical phones. The real WhatsApp app opening with the code (the emulators have no WhatsApp).
+
+# 0.5.2
+
+Server tests 50/50, engine tests against the real server 52/52, install test on a clean server: passed. **Emulator tests written but not run**: GitHub's free minutes were used up. Not yet seen on any screen: notification photo, hidden text, gray and blue voice dot, blocked view, and the update of the phone's database from 0.5.1.
