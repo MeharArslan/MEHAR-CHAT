@@ -57,7 +57,7 @@ assert find('Delivered', True), 'one tick only: ' + str(words()); assert 'Ready 
 # --- special privacy: online hidden, last seen shown
 sh(*CLI, 'special', '+923001110001', 'on'); adb('am', 'force-stop', A); home(A); tap(wait('Settings', exact=True)); tap(still(lambda: wait('Privacy'))); wait('Special privacy', 20); tap(still(lambda: wait('Show when I am online'))); shot('special')
 l = [b4 for t, d, c4, b4 in nodes() if 'online' in t and 'Show' in t]; y = (l[0][1] + l[0][3]) // 2; tap([w - 130, y, w - 90, y + 20]); time.sleep(2)
-assert sql("SELECT online_visible || last_seen_visible FROM user_settings s JOIN users u ON u.id = s.user_id WHERE phone = '+923001110001'") == 'nobodyeveryone', 'switch did nothing'; shot('special2'); ok('special privacy: online hidden, last seen kept')
+assert sql("SELECT online_visible || last_seen_visible FROM user_settings s JOIN users u ON u.id = s.user_id WHERE phone = '+923001110001'") == 'nobodychats', 'switch did nothing'; shot('special2'); ok('special privacy: online hidden, last seen kept')
 sh(*CLI, 'special', '+923001110001', 'off'); start(B); 
 
 # --- swipe to reply, jump to the original

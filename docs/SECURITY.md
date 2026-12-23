@@ -26,7 +26,11 @@ On the phone, private keys, sessions and login tokens are encrypted with a key h
 
 ## Invitations, contacts and app lock (0.4.0)
 
-- An invitation link holds the one-time code. **Whoever opens it first gets the account**, so WhatsApp (or the app it is sent with) is trusted for that moment. It works once, for one number, for 72 hours, and a new link cancels the old one. It does not prove who owns the number.
+- An invitation link holds the one-time code. **Whoever opens it first gets the account**, so WhatsApp (or the app it is sent with) is trusted for that moment. It works once, for one number, for 24 hours, and a new code cancels the old one.
+- Codes are **6 digits** since 0.5.0 because people expect that. A short code is only safe with a limit: five wrong tries end it, and the address limits still apply. The server keeps a slow hash, but a million possibilities can be tried against a stolen copy of the database while a code is open; that is why it lives one day at most.
+- The app never sends anything through WhatsApp by itself. It opens WhatsApp with the text ready and the person presses send.
+- **Background connection:** without Firebase the app keeps its own connection open when closed. The server then knows the phone is reachable, as every messenger's server does. Others see "delivered", never "online".
+- **Special privacy** is set on the server for single accounts (`mehar-chat special <number> on`). The app shows the extra switches only to that account, and the server refuses them to all others. Hiding stays mutual: who hides last seen or online does not see it of others. It does not prove who owns the number.
 - The number and code are after `#` in the link, so they are not in server or nginx logs. The page has no third-party content and may run only its own script.
 - `meharchat://` is a custom address: another app on the same phone could register it too and catch the link. Install apps only from sources you trust.
 - An inviter can sign a person's old phone out and hand the account to a new phone (recovery link). This needs the inviter's PIN and is written to `audit_logs`. It does not reveal old messages, and people who chat with that person see the changed-key warning.

@@ -40,3 +40,11 @@ Changed: the message being answered sits inside the text box; the highlight afte
 Now also tested on emulators, so the "No" and "not tested" entries above no longer hold for: camera photo, video sent, downloaded and played, voice lock and listening before sending, current location, app lock with the phone's PIN, crash report from the app to the server. "Recording audio" reaches the other person: server test.
 
 Still open: physical phones, background push (needs the Firebase project), release key, outside audit.
+
+# 0.5.0
+
+Changed: selection bar with a reaction pill in place of the list of options; press and hold anywhere on a message; voice messages, photos and emoji panel redrawn; 6-digit codes; messages arrive while the app is closed, without Firebase and without being shown as online; special privacy for single accounts.
+
+Server tests: special privacy refused to others, wrong tries end a code, a background connection receives and is not online. Emulator tests: selection on photo, caption, beside the bubble and on a voice message, a second message added by tap; two ticks and a notification with the app closed; special privacy switches in the app and in the database.
+
+Not tested: how long phone makers (Vivo, Xiaomi, Oppo, Samsung) let the background connection live. Two physical phones. The real WhatsApp app opening with the code (the emulators have no WhatsApp).

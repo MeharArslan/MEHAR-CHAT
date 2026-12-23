@@ -10,11 +10,13 @@ JSON over HTTPS. Send `Authorization: Bearer <accessToken>` everywhere except th
 | `POST /v1/auth/refresh` (open) | `refreshToken` → new pair. The old one works 60 more seconds, for a lost reply; later reuse closes the session |
 | `POST /v1/auth/logout` | |
 | `POST /v1/auth/pin` | `currentPin, newPin`; other devices are logged out |
-| `GET / PATCH /v1/me` | `displayName, about, lastSeenVisible, onlineVisible, profileVisible (everyone, chats, nobody), readReceipts` |
+| `GET / PATCH /v1/me` | `displayName, about, lastSeenVisible, profileVisible (everyone, chats, nobody), readReceipts`. `onlineVisible` and `typingVisible` only for accounts with special privacy (`special: true`), otherwise 403 `not_available`; for everybody else online follows last seen |
 | `PUT / DELETE /v1/me/avatar` | JPEG, PNG or WebP, up to 1 MB |
 | `DELETE /v1/me` | `pin`; permanent |
 | `GET /v1/devices`, `DELETE /v1/devices/:id` | |
 | `PUT / DELETE /v1/push-token` | `token` |
+
+The socket handshake takes `auth.front` (false = connected in the background) and the event `front {on}` changes it. Only connections in front count as online; every connection receives messages and delivery receipts.
 
 For last seen and online, `everyone` and `chats` currently behave the same: only people who share a chat can see them.
 

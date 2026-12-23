@@ -68,6 +68,12 @@ def activate(p, phone, code, invited):
     pins(PW); wait('No chats yet', 60)
 def long(b, ms=900): x, y = (b[0] + b[2]) // 2, (b[1] + b[3]) // 2; adb('input', 'swipe', str(x), str(y), str(x), str(y), str(ms)); time.sleep(.8)
 def sql(q): return sh('psql', os.environ['DATABASE_URL'], '-Atc', q).strip()
+def report():
+    # What stopped the app? Printed here, and the question is answered so that it does not cover the following parts.
+    print(sh('sh', '-c', "adb logcat -d -s AndroidRuntime:E libc:F DEBUG:F ActivityManager:I lowmemorykiller:I | grep -iE 'mehar|FATAL|ANR|#0|Abort|Caused|Reason' | tail -40", check=False)[-5000:])
+    for app in (A, B): print(sh('sh', '-c', f"adb shell dumpsys activity exit-info {app} | grep -E 'reason=|description=|timestamp' | head -6", check=False))
+    if find('had a problem'):
+        tap(find('Show report')); time.sleep(1); print('REPORT', words()); shot('report'); tap(find('No', True) or wait('No', 5)); time.sleep(1)
 def crashes(): return sh('adb', 'logcat', '-d', '-s', 'AndroidRuntime:E', check=False)
 def no_crash(what): c = crashes(); assert 'FATAL' not in c, f'CRASH: {what}\n' + c[-3500:]
 def contact(i, name, number):
@@ -119,7 +125,7 @@ if PART == 'features':
         title, code = part.split('\n', 1)
         try: exec(code); no_crash(title)
         except (AssertionError, SystemExit, IndexError, TypeError) as e:
-            failed.append(title); print(f'FAIL {title}\n{str(e)[:1500]}', flush=True); print(adb('logcat', '-d', '-s', 'MEHAR:*', 'MediaPlayer:*', 'MediaPlayerNative:*', check=False)[-900:]); shot(f'fail{i}'); adb('logcat', '-c', check=False)
+            failed.append(title); print(f'FAIL {title}\n{str(e)[:1500]}', flush=True); print(adb('logcat', '-d', '-s', 'MEHAR:*', 'MediaPlayer:*', 'MediaPlayerNative:*', check=False)[-900:]); shot(f'fail{i}'); report(); adb('logcat', '-c', check=False)
             for p in (A, B): adb('am', 'force-stop', p)
             for p, n in ((B, 'Ali'), (A, 'Bilal')):
                 start(p)

@@ -258,8 +258,8 @@ private fun Sound(rt: ChatRuntime, m: Message, f: FileRef, act: BubbleActions, l
         if (!f.voice) Row(Modifier.padding(4.dp, 2.dp), verticalAlignment = Alignment.CenterVertically) { Icon(MIcons.Music, null, Modifier.size(16.dp), tint = ink); Text(" " + f.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium) }
         Row(verticalAlignment = Alignment.CenterVertically) {
             @Composable fun side() = Box(Modifier.width(54.dp), Alignment.Center) {
-                if (mine != null) Box(Modifier.size(48.dp, 28.dp).clip(CircleShape).background(MaterialTheme.colorScheme.onSurface.copy(alpha = .16f)).clickable(onClickLabel = "Change speed") { rt.player.nextSpeed() }, Alignment.Center) { Text((if (mine.speed == 1f) "1" else if (mine.speed == 2f) "2" else "1.5") + "×", style = MaterialTheme.typography.labelLarge) }
-                else Box { act.face(m.mine); Icon(MIcons.Mic, null, Modifier.align(Alignment.BottomEnd).size(18.dp), tint = LocalChatColors.current.read) }
+                if (mine != null && (mine.on || mine.at > 0)) Box(Modifier.size(48.dp, 28.dp).clip(CircleShape).background(MaterialTheme.colorScheme.onSurface.copy(alpha = .16f)).clickable(onClickLabel = "Change speed") { rt.player.nextSpeed() }, Alignment.Center) { Text((if (mine.speed == 1f) "1" else if (mine.speed == 2f) "2" else "1.5") + "×", style = MaterialTheme.typography.labelLarge) }
+                else Box { act.face(m.mine); Box(Modifier.align(Alignment.BottomEnd).offset(4.dp, 2.dp).size(20.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surface), Alignment.Center) { Icon(MIcons.Mic, null, Modifier.size(15.dp), tint = LocalChatColors.current.read) } }
             }
             if (m.mine) side()
             if (here) Box(Modifier.size(44.dp).clip(CircleShape).clickable { rt.player.toggle(f.id) { rt.media.source(f) } }, Alignment.Center) { Icon(if (mine?.on == true) MIcons.Pause else Icons.Filled.PlayArrow, if (mine?.on == true) "Pause" else "Play", Modifier.size(34.dp), tint = ink) }
