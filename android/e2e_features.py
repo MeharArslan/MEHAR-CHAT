@@ -62,7 +62,7 @@ import struct, math; pcm = b''.join(struct.pack('<h', int(9000 * math.sin(i / 8)
 sh('adb', 'push', 'awaz.wav', '/sdcard/Download/awaz.wav'); adb('content', 'call', '--uri', 'content://media', '--method', 'scan_volume', '--arg', 'external_primary', check=False)
 start(A); tap(still(lambda: wait('Attach'))); tap(still(lambda: wait('Audio', exact=True))); time.sleep(2)
 if not find('awaz'): tap(wait('Show roots')); time.sleep(1); tap(still(lambda: [b2 for t, d, _, b2 in nodes() if t == 'Downloads'][-1]))
-tap(still(lambda: wait('awaz', 30))); time.sleep(1)
+tap(still(lambda: wait('awaz.wav', 30, True))); time.sleep(1)
 if find('SELECT') or find('Select', True): tap(find('SELECT') or find('Select', True))
 wait('Send to Bilal', 30); tap(still(lambda: wait('Send', exact=True))); wait('awaz.wav', 30); start(B); wait('awaz.wav', 60); tap(still(lambda: wait('Download', exact=True))); time.sleep(3); l = [b2 for t, d, _, b2 in nodes() if d == 'Play']; tap(l[-1]); time.sleep(1); shot('audio'); no_crash('audio'); ok('audio file sent, downloaded and played')
 
@@ -97,19 +97,19 @@ finally: adb('locksettings', 'clear', '--old', '2468')
 adb('am', 'crash', B); time.sleep(3); adb('logcat', '-c', check=False); start(B); wait('had a problem', 30); shot('crash'); tap(still(lambda: wait('Send report'))); time.sleep(3); assert sql('SELECT count(*) FROM crash_reports') == '1'; t = sql('SELECT trace FROM crash_reports'); assert 'CRASH' in t and 'SECRET' not in t and '+92' not in t; ok('crash report reaches the server')
 
 # --- place from the map
-start(A); tap(still(lambda: wait('Attach'))); tap(still(lambda: wait('Location'))); wait('Send the place'); time.sleep(5); shot('map'); tap(wait('Send the place')); wait('Open in maps', 40); start(B); wait('Open in maps', 40); shot('place'); ok('location sent and shown')
+chat(A, 'Bilal'); tap(still(lambda: wait('Attach'))); tap(still(lambda: wait('Location'))); wait('Send the place'); time.sleep(5); shot('map'); tap(wait('Send the place')); wait('Open in maps', 40); chat(B, 'Ali'); wait('Open in maps', 40); shot('place'); ok('location sent and shown')
 
 # --- forward, delete for everyone, delete chat, unread mark
-start(A); b = still(lambda: wait('REPLY1')); long(b); tap(still(lambda: wait('Forward'))); wait('Forward to'); tap(still(lambda: wait('Bilal_Lahore'))); tap(wait('Send (1)')); start(B); wait('Forwarded', 30); ok('forward')
-start(A); b = [x for x in nodes() if 'REPLY1' in x[0]][-1][3]; long(b); tap(still(lambda: wait('Delete', exact=True))); tap(still(lambda: wait('Delete for everyone'))); wait('You deleted this message'); start(B); wait('This message was deleted', 30); ok('delete for everyone')
-home(B); long(wait('Ali')); tap(still(lambda: wait('Mark as unread'))); time.sleep(3); assert sql('SELECT count(*) FROM conversation_members WHERE marked_unread') == '1'; long(wait('Ali')); shot('chatmenu'); tap(still(lambda: wait('Delete chat'))); wait('keeps their copy'); tap(still(lambda: [b3 for t, d, _, b3 in nodes() if t == 'Delete chat'][-1])); wait('No chats yet', 20); start(A); wait('Hisab bhej do'); ok('delete chat removes only my copy')
+chat(A, 'Bilal'); send('aage bhejo FWD1'); b = still(lambda: wait('FWD1')); long(b); tap(still(lambda: wait('Forward'))); wait('Forward to'); tap(still(lambda: wait('Bilal_Lahore'))); tap(wait('Send (1)')); chat(B, 'Ali'); wait('Forwarded', 30); ok('forward')
+start(A); b = [x for x in nodes() if 'FWD1' in x[0]][-1][3]; long(b); tap(still(lambda: wait('Delete', exact=True))); tap(still(lambda: wait('Delete for everyone'))); wait('You deleted this message'); start(B); wait('This message was deleted', 30); ok('delete for everyone')
+home(B); long(wait('Ali')); tap(still(lambda: wait('Mark as unread'))); time.sleep(3); assert sql('SELECT count(*) FROM conversation_members WHERE marked_unread') == '1'; long(wait('Ali')); shot('chatmenu'); tap(still(lambda: wait('Delete chat'))); wait('keeps their copy'); tap(still(lambda: [b3 for t, d, _, b3 in nodes() if t == 'Delete chat'][-1])); wait('No chats yet', 20); chat(A, 'Bilal'); wait('FWD1'); ok('delete chat removes only my copy')
 
 # --- the same account on a cleared phone: number and password, no code
-adb('pm', 'clear', B); adb('pm', 'grant', B, 'android.permission.POST_NOTIFICATIONS'); start(B); write('Mobile number', '03001110002'); write('Password', 'galat12345'); back(); tap(still(lambda: [b4 for t, d, _, b4 in nodes() if t == 'Sign in'][-1])); wait('Wrong number or password')
-b = [x for x in nodes() if 'EditText' in x[2]][-1][3]; tap(b); adb('input', 'keyevent', 'KEYCODE_MOVE_END'); adb('input', 'keyevent', *['67'] * 12); adb('input', 'text', PW); back(); tap(still(lambda: [b4 for t, d, _, b4 in nodes() if t == 'Sign in'][-1])); wait('Settings', 60, True); ok('sign in on a new phone with number and password')
+adb('pm', 'clear', B); adb('pm', 'grant', B, 'android.permission.POST_NOTIFICATIONS'); start(B); write('Mobile number', '03001110002'); write('Password', 'galat12345'); hide(); tap(still(lambda: [b4 for t, d, _, b4 in nodes() if t == 'Sign in'][-1])); wait('Wrong number or password')
+b = [x for x in nodes() if 'EditText' in x[2]][-1][3]; tap(b); adb('input', 'keyevent', 'KEYCODE_MOVE_END'); adb('input', 'keyevent', *['67'] * 12); adb('input', 'text', PW); hide(); tap(still(lambda: [b4 for t, d, _, b4 in nodes() if t == 'Sign in'][-1])); wait('Settings', 60, True); ok('sign in on a new phone with number and password')
 start(A); send('naye phone par SECRET8'); wait('Sent', 30, True) if not find('Read', True) else None; start(B); wait('SECRET8', 60); ok('and messages reach it')
 
 # --- a new person asks for a code; the inviter approves on the phone; nothing happens on the server's command line
-adb('pm', 'clear', B); adb('pm', 'grant', B, 'android.permission.POST_NOTIFICATIONS', check=False); start(B); tap(wait('Create new account')); write('Mobile number', '03007770001'); write('Your name', 'Nayi'); back(); tap(still(lambda: wait('Get code'))); wait('Request sent'); shot('request')
+adb('pm', 'clear', B); adb('pm', 'grant', B, 'android.permission.POST_NOTIFICATIONS', check=False); start(B); tap(wait('Create new account')); write('Mobile number', '03007770001'); write('Your name', 'Nayi'); hide(); tap(still(lambda: wait('Get code'))); wait('Request sent'); shot('request')
 home(A); tap(wait('Settings', exact=True)); tap(still(lambda: wait('Invite people'))); wait('Nayi', 30); shot('asked'); tap(wait('Approve')); tap(still(lambda: wait('Make link'))); t = wait('/i#p=923007770001&c='); code = re.search(r'&c=([A-Z0-9]{12})', ' '.join(words()))[1]; back()
-start(B); b = [x for x in nodes() if 'EditText' in x[2]][-1][3]; tap(b); adb('input', 'text', code); back(); tap(still(lambda: wait('Verify code'))); wait('Choose a password'); pins(PW2); wait('No chats yet', 60); ok('new account: request, approval on the phone, code, password')
+start(B); b = [x for x in nodes() if 'EditText' in x[2]][-1][3]; tap(b); adb('input', 'text', code); hide(); tap(still(lambda: wait('Verify code'))); wait('Choose a password'); pins(PW2); wait('No chats yet', 60); ok('new account: request, approval on the phone, code, password')

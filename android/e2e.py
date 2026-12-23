@@ -45,6 +45,9 @@ def typein(get, text):
 def write(label, text): typein(lambda: wait(label), text)
 def back(): adb('input', 'keyevent', '4'); time.sleep(.8)
 def start(p): adb('am', 'start', '-W', '-n', f'{p}/{ACT}'); time.sleep(1.5)
+def hide():
+    # Closes the keyboard only when there is one; otherwise "back" would leave the page.
+    if 'mInputShown=true' in adb('dumpsys', 'input_method', check=False): back()
 def shot(name):
     raw = subprocess.run(['adb', 'exec-out', 'screencap', '-p'], capture_output=True).stdout; open(f'{name}.png', 'wb').write(raw)
     if subprocess.run(['convert', f'{name}.png', '-resize', '330x', '-quality', '60', f'{name}.jpg'], stderr=subprocess.DEVNULL).returncode: return print(f'no picture of {name}: the screen is protected') # the phone's own PIN screen
@@ -54,14 +57,14 @@ def person(phone, name): return re.search(r"code: '([^']+)'", sh(*CLI, 'create-u
 
 def link(p, phone, code): sh('adb', 'shell', f"am start -W -a android.intent.action.VIEW -d 'meharchat://activate?p={phone.lstrip('+')}&c={code.replace('-', '')}' {p}"); time.sleep(1.5)
 PW, PW2 = 'Lahore2026', 'Karachi2027'
-def pins(pw): write('New password', pw); back(); write('Password again', pw); back(); tap(still(lambda: wait('Continue', exact=True)))
+def pins(pw): write('New password', pw); hide(); write('Password again', pw); hide(); tap(still(lambda: wait('Continue', exact=True)))
 def activate(p, phone, code, invited):
     adb('pm', 'grant', p, 'android.permission.POST_NOTIFICATIONS', check=False)
     if invited: link(p, phone, code); wait('Welcome to MEHAR CHAT'); wait(phone); shot('invited')
     else:
         # By hand: number, code checked by the server, then the password.
-        start(p); wait('Sign in', exact=True); shot('signin'); tap(wait('Create new account')); write('Mobile number', phone); back(); write('Code', 'AAAABBBBCCCC'); back(); tap(still(lambda: wait('Verify code'))); wait('Invalid code')
-        b = [x for x in nodes() if 'EditText' in x[2]][-1][3]; tap(b); adb('input', 'keyevent', 'KEYCODE_MOVE_END'); adb('input', 'keyevent', *['67'] * 14); adb('input', 'text', code.replace('-', '')); back(); tap(still(lambda: wait('Verify code'))); wait('Choose a password')
+        start(p); wait('Sign in', exact=True); shot('signin'); tap(wait('Create new account')); write('Mobile number', phone); hide(); write('Code', 'AAAABBBBCCCC'); hide(); tap(still(lambda: wait('Verify code'))); wait('Invalid code')
+        b = [x for x in nodes() if 'EditText' in x[2]][-1][3]; tap(b); adb('input', 'keyevent', 'KEYCODE_MOVE_END'); adb('input', 'keyevent', *['67'] * 14); adb('input', 'text', code.replace('-', '')); hide(); tap(still(lambda: wait('Verify code'))); wait('Choose a password')
     pins(PW); wait('No chats yet', 60)
 def long(b, ms=900): x, y = (b[0] + b[2]) // 2, (b[1] + b[3]) // 2; adb('input', 'swipe', str(x), str(y), str(x), str(y), str(ms)); time.sleep(.8)
 def sql(q): return sh('psql', os.environ['DATABASE_URL'], '-Atc', q).strip()
@@ -97,6 +100,9 @@ def home(p):
     for _ in range(5):
         if find('Settings', True) and not find('Back', True): return
         back()
+def chat(p, name):
+    start(p)
+    if not find('Attach') and not find('Hold to record'): home(p); tap(wait(name))
 def send(t): typein(field, t); tap(still(lambda: wait('Send', exact=True)))
 if PART == 'features':
     # Every part runs even when an earlier one failed; the job fails at the end.

@@ -32,3 +32,11 @@ S = server tests (46). E = app engine with the real encryption library against t
 | **Background push (FCM)** | Code ready | **No** | | Needs the Firebase project. Until then the phone checks about every 15 minutes, later if Android saves battery |
 | Phone database upgrade from 0.4.0 | Written | **No** | | Not used now: the consumer app starts new |
 | 200,000 messages | Yes | Queries and memory | U 14 | Smooth scrolling can only be judged on a phone; the emulator has no graphics chip |
+
+# 0.4.2
+
+Changed: the message being answered sits inside the text box; the highlight after "go to message" ends after about two seconds; photos open from the chat list and contacts; time inside the last line of a message; search inside a chat; message text size; camera button. The server did not change.
+
+Now also tested on emulators, so the "No" and "not tested" entries above no longer hold for: camera photo, video sent, downloaded and played, voice lock and listening before sending, current location, app lock with the phone's PIN, crash report from the app to the server. "Recording audio" reaches the other person: server test.
+
+Still open: physical phones, background push (needs the Firebase project), release key, outside audit.
