@@ -40,9 +40,13 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.LifecycleStartEffect
 import com.mehar.chat.core.*
 import com.mehar.chat.data.*
@@ -163,6 +167,29 @@ internal fun PhotoViewer(rt: ChatRuntime, name: String, userId: String, avatar: 
         val b by produceState<Pair<Boolean, ImageBitmap?>>(false to null) { value = true to rt.photo(userId, avatar)?.let { f -> withContext(Dispatchers.IO) { android.graphics.BitmapFactory.decodeFile(f.path)?.asImageBitmap() } } }
         b.second?.let { Zoomable(it, Modifier.fillMaxSize()) } ?: if (b.first) Text("No connection. Try again.") else CircularProgressIndicator()
     }
+}
+
+/** A photo in a list. A tap shows it larger, another tap full screen. */
+@Composable
+internal fun PeekPhoto(rt: ChatRuntime?, name: String, userId: String, avatar: String?, write: () -> Unit) {
+    var peek by remember { mutableStateOf(false) }; var full by remember { mutableStateOf(false) }
+    Box(if (rt == null) Modifier else Modifier.clip(androidx.compose.foundation.shape.CircleShape).clickable(onClickLabel = "View photo") { peek = true }.semantics { contentDescription = "View photo" }) { PersonPhoto(rt, name, userId, avatar) }
+    if (rt == null) return
+    if (peek) Dialog({ peek = false }) {
+        Surface(shape = RoundedCornerShape(20.dp)) {
+            Column(Modifier.width(280.dp)) {
+                Box(Modifier.size(280.dp).clickable(enabled = avatar != null, onClickLabel = "Open full screen") { peek = false; full = true }.semantics { contentDescription = "Large photo" }) {
+                    PersonPhoto(rt, name, userId, avatar, 280.dp, androidx.compose.ui.graphics.RectangleShape)
+                    Text(name, Modifier.fillMaxWidth().background(Color.Black.copy(alpha = .35f)).padding(12.dp), color = Color.White, style = MaterialTheme.typography.titleMedium, maxLines = 1)
+                }
+                Row(Modifier.fillMaxWidth(), Arrangement.SpaceEvenly, Alignment.CenterVertically) {
+                    if (avatar == null) Text("No profile photo", color = MaterialTheme.colorScheme.onSurfaceVariant) else TextButton({ peek = false; full = true }) { Text("Full screen") }
+                    TextButton({ peek = false; write() }) { Text("Open chat") }
+                }
+            }
+        }
+    }
+    if (full && avatar != null) Dialog({ full = false }, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) { PhotoViewer(rt, name, userId, avatar) { full = false } }
 }
 
 // ---------- profile photo ----------

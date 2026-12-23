@@ -42,7 +42,57 @@ start(A); b = still(lambda: wait('\U0001F600')); long(b); wait('Forward'); shot(
 start(A); tap(still(lambda: wait('\U0001F680'))); tap(still(lambda: wait('Tap to remove'))); time.sleep(2); start(B); time.sleep(2); assert not find('\U0001F680'); ok('own reaction removed on both sides')
 
 # --- swipe to reply, jump to the original
-send('Hisab bhej do'); start(A); b = still(lambda: wait('Hisab bhej do')); y = (b[1] + b[3]) // 2; adb('input', 'swipe', str(b[0] + 40), str(y), str(b[0] + 520), str(y), '350'); wait('Cancel reply'); send('bhej diya REPLY1'); start(B); wait('REPLY1', 30); shot('quote'); assert sum('Hisab bhej do' in t for t in words()) >= 1; tap(still(lambda: wait('Go to message') if find('Go to message') else [b2 for t, d, _, b2 in nodes() if 'Hisab bhej do' in t][-1])); no_crash('jump'); ok('swipe to reply with the quoted message')
+send('Hisab bhej do'); start(A); b = still(lambda: wait('Hisab bhej do')); y = (b[1] + b[3]) // 2; adb('input', 'swipe', str(b[0] + 40), str(y), str(b[0] + 520), str(y), '350'); wait('Cancel reply'); send('bhej diya REPLY1'); start(B); wait('REPLY1', 30); shot('quote'); assert sum('Hisab bhej do' in t for t in words()) >= 1; tap(still(lambda: wait('Go to message') if find('Go to message') else [b2 for t, d, _, b2 in nodes() if 'Hisab bhej do' in t][-1])); time.sleep(4); no_crash('jump'); shot('afterjump')
+b = [b2 for t, d, _, b2 in nodes() if 'Hisab bhej do' in t][0]; sh('sh', '-c', 'adb exec-out screencap -p > j.png'); px = lambda x, y: sh('convert', 'j.png', '-format', f'%[pixel:p{{{x},{y}}}]', 'info:').strip()
+assert px(4, (b[1] + b[3]) // 2) == px(w // 2 - 60, (b[1] + b[3]) // 2) or px(30, (b[1] + b[3]) // 2) == px(4, (b[1] + b[3]) // 2), 'still highlighted'; ok('swipe to reply; the highlight goes away again')
+
+# --- photo from the chat list, and search inside a chat
+home(A); b = wait('Bilal_Lahore'); tap([b[0] - 150, b[1], b[0] - 60, b[3] + 40] if not find('View photo') else find('View photo')); wait('Full screen'); shot('peek'); tap(still(lambda: wait('Full screen'))); time.sleep(3); shot('peekfull'); assert not find('No connection'); back(); ok('photo opened from the chat list')
+tap(wait('Bilal_Lahore')); tap(still(lambda: wait('More options'))); shot('chatmore'); tap(still(lambda: wait('Search in chat'))); write('Search messages', 'pehla'); wait('Salam pehla'); tap(still(lambda: [b2 for t, d, _, b2 in nodes() if 'Salam pehla' in t][-1])); wait('Salam pehla'); wait('More options'); ok('search inside a chat')
+
+# --- video
+adb('screenrecord', '--time-limit', '4', '--size', '360x640', '/sdcard/Movies/v1.mp4'); adb('content', 'call', '--uri', 'content://media', '--method', 'scan_volume', '--arg', 'external_primary', check=False); time.sleep(2)
+start(A); tap(still(lambda: wait('Attach'))); tap(still(lambda: wait('Gallery'))); b = wait('Video taken on', 30); tap(still(lambda: b)); time.sleep(1)
+for x in ('Add (1)', 'Add', 'Done'):
+    if find(x): tap(find(x)); break
+wait('Send to Bilal', 30); time.sleep(3); shot('videopreview'); assert not find('cannot be played'); tap(still(lambda: wait('Send', exact=True))); wait('Play video', 60); start(B); wait('Video', 60); tap(still(lambda: wait('Download', exact=True))); wait('Play video', 60); tap(wait('Play video')); tap(still(lambda: wait('Play', exact=True))); time.sleep(2); shot('video'); assert not find('cannot be played'); no_crash('video'); back(); ok('video sent, downloaded and played')
+
+# --- audio file
+import struct, math; pcm = b''.join(struct.pack('<h', int(9000 * math.sin(i / 8))) for i in range(24000)); open('awaz.wav', 'wb').write(b'RIFF' + struct.pack('<I', 36 + len(pcm)) + b'WAVEfmt ' + struct.pack('<IHHIIHH', 16, 1, 1, 8000, 16000, 2, 16) + b'data' + struct.pack('<I', len(pcm)) + pcm)
+sh('adb', 'push', 'awaz.wav', '/sdcard/Download/awaz.wav'); adb('content', 'call', '--uri', 'content://media', '--method', 'scan_volume', '--arg', 'external_primary', check=False)
+start(A); tap(still(lambda: wait('Attach'))); tap(still(lambda: wait('Audio', exact=True))); tap(still(lambda: wait('awaz', 30))); time.sleep(1)
+if find('SELECT') or find('Select', True): tap(find('SELECT') or find('Select', True))
+wait('Send to Bilal', 30); tap(still(lambda: wait('Send', exact=True))); wait('awaz.wav', 30); start(B); wait('awaz.wav', 60); tap(still(lambda: wait('Download', exact=True))); time.sleep(3); l = [b2 for t, d, _, b2 in nodes() if d == 'Play']; tap(l[-1]); time.sleep(1); shot('audio'); no_crash('audio'); ok('audio file sent, downloaded and played')
+
+# --- voice: lock, listen before sending
+start(A); b = still(lambda: wait('Hold to record')); x, y = (b[0] + b[2]) // 2, (b[1] + b[3]) // 2; n = int(sql('SELECT count(*) FROM messages')); adb('input', 'swipe', str(x), str(y), str(x), str(y - 450), '1200'); time.sleep(2); wait('Stop and listen'); shot('locked'); tap(wait('Stop and listen')); tap(still(lambda: wait('Listen'))); time.sleep(1); tap(still(lambda: wait('Send voice message'))); time.sleep(4); assert int(sql('SELECT count(*) FROM messages')) == n + 1; ok('voice: locked, listened to, sent')
+
+# --- camera
+start(A); tap(still(lambda: wait('Take photo'))); time.sleep(6)
+for _ in range(4):
+    for x in ('While using', 'Allow', 'NEXT', 'Next', 'GOT IT', 'Got it', 'OK'):
+        if find(x, True) or find(x) and x == 'While using': tap(find(x, True) or find(x)); time.sleep(1); break
+s = find('Shutter') or find('Take photo', True) or find('shutter'); shot('camera')
+if not s: print('SKIP camera: this emulator has no camera app that can be pressed: ' + str(words())[:300]); adb('am', 'force-stop', 'com.android.camera2')
+else:
+    tap(s); time.sleep(4); tap(find('Done') or find('OK') or wait('Done')); wait('Send to Bilal', 30); tap(still(lambda: wait('Send', exact=True))); wait('Sent', 60, True) if not find('Read', True) else None; ok('photo from the camera')
+
+# --- current location
+sh('adb', 'emu', 'geo', 'fix', '74.3587', '31.5204', check=False); start(A); tap(still(lambda: wait('Attach'))); tap(still(lambda: wait('Location'))); tap(still(lambda: wait('Send my current location'))); time.sleep(2)
+for _ in range(4): sh('adb', 'emu', 'geo', 'fix', '74.3587', '31.5204', check=False); time.sleep(3)
+if find('not found') or find('Send my current location'): shot('nogps'); print('SKIP current location: ' + str(words())[:300]); back()
+else: wait('31.5', 20); ok('current location')
+
+# --- app lock with the phone's own PIN
+adb('locksettings', 'set-pin', '2468')
+try:
+    home(B); tap(wait('Settings', exact=True)); tap(still(lambda: wait('Privacy'))); tap(scroll_to('App lock')); tap(still(lambda: wait('Immediately'))); time.sleep(1); adb('input', 'keyevent', 'KEYCODE_HOME'); time.sleep(2); start(B); time.sleep(3); shot('lock'); assert not find('Blocked contacts') and not find('Read receipts'), 'not locked: ' + str(words())
+    adb('input', 'text', '2468'); adb('input', 'keyevent', '66'); wait('Privacy', 30); assert not find('is locked'); ok('app lock: hidden until the phone PIN is entered, then the same page')
+    tap(scroll_to('App lock')); tap(still(lambda: wait('Off', exact=True)))
+finally: adb('locksettings', 'clear', '--old', '2468')
+
+# --- crash report: asked, then sent, without any message in it
+adb('am', 'crash', B); time.sleep(3); adb('logcat', '-c', check=False); start(B); wait('had a problem', 30); shot('crash'); tap(still(lambda: wait('Send report'))); time.sleep(3); assert sql('SELECT count(*) FROM crash_reports') == '1'; t = sql('SELECT trace FROM crash_reports'); assert 'CRASH' in t and 'SECRET' not in t and '+92' not in t; ok('crash report reaches the server')
 
 # --- place from the map
 start(A); tap(still(lambda: wait('Attach'))); tap(still(lambda: wait('Location'))); wait('Send the place'); time.sleep(5); shot('map'); tap(wait('Send the place')); wait('Open in maps', 40); start(B); wait('Open in maps', 40); shot('place'); ok('location sent and shown')

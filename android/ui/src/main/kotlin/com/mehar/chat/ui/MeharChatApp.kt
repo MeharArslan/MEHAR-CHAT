@@ -126,7 +126,7 @@ fun ChatItem(c: Chat, rt: ChatRuntime?, typing: String? = null, open: (String) -
                 }
             }
         },
-        leadingContent = { PersonPhoto(rt, c.name, c.peerId, c.avatar) },
+        leadingContent = { PeekPhoto(rt, c.name, c.peerId, c.avatar) { open(c.id) } },
         trailingContent = {
             Column(horizontalAlignment = Alignment.End) {
                 Text(listTime(c.lastAt), color = if (fresh) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)

@@ -153,6 +153,8 @@ class ChatRuntime private constructor(private val context: Context, val config: 
     }
     /** 0 never, 1 only on Wi-Fi, 2 always. */
     var autoLoadOn: Int get() = ui.getInt("auto", 2); set(v) = ui.edit().putInt("auto", v).apply()
+    /** Size of the text in messages, 1 = normal. */
+    var textScale: Float get() = ui.getFloat("text", 1f); set(v) = ui.edit().putFloat("text", v).apply()
     private val ui = context.getSharedPreferences("mehar_chat_media", Context.MODE_PRIVATE)
     /** Null when it worked, else the reason. */
     suspend fun load(f: FileRef): String? = try { media.fetch(f); null } catch (_: IOException) { "No connection. Try again." } catch (e: ApiException) { if (e.status == 404) "This file is no longer on the server." else "This file cannot be opened." } catch (_: SignedOut) { "Signed out." }
@@ -170,8 +172,8 @@ class ChatRuntime private constructor(private val context: Context, val config: 
     suspend fun markRead(chatId: String, mark: Boolean = false) { notifications.clear(chatId); try { awaitEngine()?.let { e -> if (mark) e.reading = chatId; e.markRead(chatId); if (mark && openChatId != chatId) e.reading = openChatId } } catch (_: IOException) { SyncWorker.start(context) } catch (_: ApiException) { SyncWorker.start(context) } catch (_: SignedOut) { lock() } }
     fun typing(chatId: String, on: Boolean, audio: Boolean = false) = live.typing(chatId, on, audio)
     /** Words are matched by their beginning. Quotes stop search operators from being interpreted. */
-    suspend fun search(text: String) = text.split(Regex("""\s+""")).map { it.replace("\"", "") }.filter { it.isNotBlank() }.joinToString(" ") { "\"$it*\"" }
-        .let { if (it.isEmpty()) emptyList() else db.messages().search(it, 100) }
+    suspend fun search(text: String, chatId: String? = null) = text.split(Regex("""\s+""")).map { it.replace("\"", "") }.filter { it.isNotBlank() }.joinToString(" ") { "\"$it*\"" }
+        .let { if (it.isEmpty()) emptyList() else if (chatId == null) db.messages().search(it, 100) else db.messages().searchIn(chatId, it, 200) }
     suspend fun fingerprints(chatId: String) = awaitEngine()?.fingerprints(chatId)
     suspend fun setVerified(chatId: String, k: PeerKey, yes: Boolean) { awaitEngine()?.setVerified(chatId, k.deviceId, k.fingerprint, yes) }
     suspend fun acceptNewKeys(chatId: String) { awaitEngine()?.acceptNewKeys(chatId); push() }

@@ -22,11 +22,13 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -64,7 +66,7 @@ fun ChatScreen(rt: ChatRuntime, chatId: String, me: String, back: () -> Unit) {
     var reply by remember { mutableStateOf<Message?>(null) }; var editing by remember { mutableStateOf<Message?>(null) }; var delete by remember { mutableStateOf<List<Message>>(emptyList()) }; var forward by remember { mutableStateOf<List<String>>(emptyList()) }; var about by remember { mutableStateOf<Message?>(null) }
     var text by remember(chatId) { mutableStateOf<TextFieldValue?>(null) }; var flash by remember { mutableStateOf<String?>(null) }; var target by remember { mutableStateOf<String?>(null) }
     var attach by remember { mutableStateOf(false) }; var preview by remember { mutableStateOf<List<Picked>>(emptyList()) }; var place by remember { mutableStateOf(false) }; var viewer by remember { mutableStateOf<Pair<Message, FileRef>?>(null) }; var photo by remember { mutableStateOf(false) }
-    var unread by remember(chatId) { mutableStateOf<Unread?>(null) }; var shown by remember(chatId) { mutableStateOf(false) }; var front by remember { mutableStateOf(false) }; var panel by remember { mutableStateOf(false) }
+    var unread by remember(chatId) { mutableStateOf<Unread?>(null) }; var shown by remember(chatId) { mutableStateOf(false) }; var front by remember { mutableStateOf(false) }; var menu by remember { mutableStateOf(false) }; var search by remember { mutableStateOf(false) }; var panel by remember { mutableStateOf(false) }
     val c = chat; val name = c?.name.orEmpty()
     fun say(t: String) { scope.launch { snack.showSnackbar(t) } }
     fun act(run: suspend () -> Unit) { scope.launch { attempt(run)?.let { snack.showSnackbar(it) } } }
@@ -82,9 +84,11 @@ fun ChatScreen(rt: ChatRuntime, chatId: String, me: String, back: () -> Unit) {
     // Jump to a quoted message, wherever it is among thousands.
     LaunchedEffect(target, rows.itemCount) {
         val t = target ?: return@LaunchedEffect; val i = rows.itemSnapshotList.items.indexOfFirst { it.id == t }
-        if (i >= 0) { target = null; list.scrollToItem(maxOf(0, i - 2)); flash = t; delay(1200); flash = null }
+        if (i >= 0) { if (list.layoutInfo.visibleItemsInfo.none { it.index == i }) list.scrollToItem(maxOf(0, i - 2)); flash = t; target = null }
     }
-    fun jump(id: String) { scope.launch { if (rows.itemSnapshotList.items.any { it.id == id }) target = id else { val k = rt.startFor(chatId, id); if (k == null) snack.showSnackbar("The original message is not on this phone.") else { target = id; startAt = k } } } }
+    // Apart from the search above: that one restarts as soon as the message is found, and would never get to switch the light off.
+    LaunchedEffect(flash) { if (flash != null) { delay(1500); flash = null } }
+    fun jump(id: String) { flash = null; scope.launch { if (rows.itemSnapshotList.items.any { it.id == id }) target = id else { val k = rt.startFor(chatId, id); if (k == null) snack.showSnackbar("The original message is not on this phone.") else { target = id; startAt = k } } } }
     // Typing: start once, stop after three quiet seconds.
     var typed by remember { mutableStateOf(false) }
     LaunchedEffect(text?.text) { if (typed && !text?.text.isNullOrEmpty()) { rt.typing(chatId, true); delay(3_000) }; if (typed) { rt.typing(chatId, false); typed = false } }
@@ -97,11 +101,14 @@ fun ChatScreen(rt: ChatRuntime, chatId: String, me: String, back: () -> Unit) {
     val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok -> shot?.let { if (ok) choose(listOf(Uri.parse(it))) }; shot = null }
     fun leaveFor(run: () -> Unit) { attach = false; rt.appLock.expectReturn = true; try { run() } catch (_: android.content.ActivityNotFoundException) { say("No app on this phone can do this.") } }
 
+    fun takePicture() = leaveFor { val u = rt.media.shareUri(rt.media.tempFile(".jpg")); shot = u.toString(); camera.launch(u) }
+
     // Full-screen pages lie over the chat, which stays where it was.
     if (preview.isNotEmpty()) { SendPreview(rt, preview, name, { preview = emptyList() }) { files, caption -> val r = reply?.id; reply = null; preview = emptyList(); startAt = null; act { files.forEachIndexed { i, f -> rt.send(chatId, if (i == 0) caption else "", if (i == 0) r else null, listOf(f)) } } }; return }
     if (place) { PlacePicker(rt, { place = false }) { p -> place = false; startAt = null; val r = reply?.id; reply = null; act { rt.send(chatId, "", r, place = p) } }; return }
     viewer?.let { (m, f) -> MediaViewer(rt, m, f) { viewer = null }; return }
     if (photo && c?.avatar != null) { PhotoViewer(rt, name, c.peerId, c.avatar!!) { photo = false }; return }
+    if (search) { ChatSearch(rt, chatId, name, { search = false }) { search = false; jump(it) }; return }
     if (forward.isNotEmpty()) { ForwardScreen(rt, forward, { forward = emptyList() }) { n -> forward = emptyList(); marked = emptyList(); say(if (n == 1) "Forwarded" else "Forwarded to $n chats") }; return }
 
     Scaffold(
@@ -122,6 +129,15 @@ fun ChatScreen(rt: ChatRuntime, chatId: String, me: String, back: () -> Unit) {
                             val status = when { t != null -> t; c.peerId in online -> "online"; else -> peer?.lastSeen?.let(::lastSeenText) }
                             if (status != null) Text(status, style = MaterialTheme.typography.bodySmall, maxLines = 1, color = if (status.startsWith("last")) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary)
                         }
+                    }
+                },
+                actions = {
+                    IconButton({ menu = true }) { Icon(Icons.Filled.MoreVert, "More options") }
+                    DropdownMenu(menu, { menu = false }) {
+                        val quiet = (c?.mutedUntil ?: 0) > System.currentTimeMillis()
+                        DropdownMenuItem({ Text("Contact info") }, { menu = false; info = true })
+                        DropdownMenuItem({ Text("Search in chat") }, { menu = false; search = true })
+                        DropdownMenuItem({ Text(if (quiet) "Unmute" else "Mute for 8 hours") }, { menu = false; act { rt.api.updateChat(chatId, unmute = quiet, mutedUntil = if (quiet) null else System.currentTimeMillis() + 8 * 3_600_000L); rt.awaitEngine()?.sync() } })
                     }
                 },
             )
@@ -146,15 +162,12 @@ fun ChatScreen(rt: ChatRuntime, chatId: String, me: String, back: () -> Unit) {
                 val away by remember { derivedStateOf { list.firstVisibleItemIndex > 8 } }
                 if (away || startAt != null) SmallFloatingActionButton({ scope.launch { startAt = null; list.scrollToItem(0) } }, Modifier.align(Alignment.BottomEnd).padding(12.dp)) { BadgedBox({ if ((c?.unread ?: 0) > 0) Badge { Text("${c?.unread}") } }) { Icon(Icons.Filled.KeyboardArrowDown, "Latest messages") } }
             }
-            (editing ?: reply)?.let { m ->
-                Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerHigh).padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (editing != null) Column(Modifier.weight(1f)) { Text("Edit message", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary); Text(preview(m), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall) }
-                    else { QuoteText(m, name, Modifier.weight(1f).padding(vertical = 6.dp)); m.files.firstOrNull()?.thumb?.let { Thumb(it, Modifier.size(40.dp)) } }
-                    IconButton({ if (editing != null) text = TextFieldValue(c?.draft.orEmpty()); editing = null; reply = null }) { Icon(Icons.Filled.Close, "Cancel reply") }
-                }
-            }
+            val quoted = editing ?: reply
+            val answer: (@Composable () -> Unit)? = if (quoted == null) null else ({
+                AnswerCard(quoted, name, editing != null) { if (editing != null) text = TextFieldValue(c?.draft.orEmpty()); editing = null; reply = null }
+            })
             if (c?.blocked == true) TextButton({ act { rt.block(c.peerId, false) } }, Modifier.fillMaxWidth().padding(8.dp)) { Text("You blocked ${c.name}. Tap to unblock.") }
-            else Composer(rt, text ?: TextFieldValue(), { if (it.text != text?.text) typed = true; text = it }, editing != null, (editing ?: reply)?.id, { attach = true }, ::say, { on -> rt.typing(chatId, on, true) }, { panel = it },
+            else Composer(rt, text ?: TextFieldValue(), { if (it.text != text?.text) typed = true; text = it }, editing != null, (editing ?: reply)?.id, { attach = true }, ::takePicture, ::say, { on -> rt.typing(chatId, on, true) }, { panel = it }, answer,
                 { take -> val r = reply?.id; reply = null; startAt = null; act { rt.send(chatId, "", r, listOf(rt.media.prepareVoice(take.file, take.ms, take.wave))) } }) {
                 val t = text?.text.orEmpty().trim(); val e = editing; val r = reply
                 if (t.isNotEmpty()) { text = TextFieldValue(); editing = null; reply = null; unread = null; act { if (e != null) { rt.edit(e.id, t); text = TextFieldValue(c?.draft.orEmpty()) } else { startAt = null; rt.send(chatId, t, r?.id) } } }
@@ -167,7 +180,7 @@ fun ChatScreen(rt: ChatRuntime, chatId: String, me: String, back: () -> Unit) {
     if (attach) ModalBottomSheet({ attach = false }) {
         FlowRow(Modifier.fillMaxWidth().padding(16.dp).navigationBarsPadding(), Arrangement.SpaceEvenly) {
             AttachItem("Gallery", MIcons.Photo) { leaveFor { gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) } }
-            AttachItem("Camera", MIcons.Camera) { leaveFor { val u = rt.media.shareUri(rt.media.tempFile(".jpg")); shot = u.toString(); camera.launch(u) } }
+            AttachItem("Camera", MIcons.Camera) { takePicture() }
             AttachItem("Document", MIcons.Document) { leaveFor { documents.launch(arrayOf("*/*")) } }
             AttachItem("Audio", MIcons.Music) { leaveFor { documents.launch(arrayOf("audio/*")) } }
             AttachItem("Location", Icons.Filled.LocationOn) { attach = false; place = true }
@@ -240,6 +253,32 @@ internal fun typingNow(t: Typing?): String? {
 private fun AttachItem(label: String, icon: ImageVector, go: () -> Unit) = Column(Modifier.width(96.dp).clickable(onClick = go).padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
     Surface(Modifier.size(56.dp), androidx.compose.foundation.shape.CircleShape, MaterialTheme.colorScheme.primaryContainer) { Box(contentAlignment = Alignment.Center) { Icon(icon, null, tint = MaterialTheme.colorScheme.onPrimaryContainer) } }
     Spacer(Modifier.height(6.dp)); Text(label, style = MaterialTheme.typography.labelMedium)
+}
+
+/** The message being answered, inside the same rounded box as the text. */
+@Composable
+private fun AnswerCard(m: Message, peer: String, editing: Boolean, cancel: () -> Unit) = Row(Modifier.fillMaxWidth().padding(start = 6.dp, end = 6.dp, top = 6.dp).height(IntrinsicSize.Min).clip(androidx.compose.foundation.shape.RoundedCornerShape(20.dp)).background(MaterialTheme.colorScheme.onSurface.copy(alpha = .07f))) {
+    Box(Modifier.width(5.dp).fillMaxHeight().background(MaterialTheme.colorScheme.primary))
+    if (editing) Column(Modifier.weight(1f).padding(10.dp, 8.dp)) { Text("Edit message", style = MaterialTheme.typography.labelMedium, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary); Text(preview(m), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+    else QuoteText(m, peer, Modifier.weight(1f).padding(10.dp, 8.dp))
+    (m.files.firstOrNull()?.thumb ?: m.place?.thumb)?.let { Thumb(it, Modifier.width(52.dp).fillMaxHeight()) }
+    IconButton(cancel, Modifier.size(40.dp)) { Icon(Icons.Filled.Close, "Cancel reply", Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) }
+}
+
+/** Searches this chat only; a tap goes to the message. */
+@Composable
+private fun ChatSearch(rt: ChatRuntime, chatId: String, name: String, close: () -> Unit, go: (String) -> Unit) {
+    var q by rememberSaveable { mutableStateOf("") }; var hits by remember { mutableStateOf<List<MessageRow>?>(null) }
+    LaunchedEffect(q) { if (q.isBlank()) hits = null else { delay(200); hits = rt.search(q, chatId) } }
+    SubPage("Search: $name", close) { pad ->
+        Column(Modifier.padding(pad).fillMaxSize().imePadding()) {
+            OutlinedTextField(q, { q = it }, Modifier.fillMaxWidth().padding(16.dp, 8.dp), placeholder = { Text("Search messages") }, singleLine = true)
+            LazyColumn(Modifier.weight(1f)) {
+                items(hits.orEmpty(), { it.row }) { m -> ListItem({ Text(m.text, maxLines = 2, overflow = TextOverflow.Ellipsis) }, Modifier.clickable { go(m.id) }, supportingContent = { Text((if (m.mine) "You, " else "$name, ") + listTime(m.at)) }) }
+                if (hits?.isEmpty() == true) item { Text("Nothing found", Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            }
+        }
+    }
 }
 
 /** Choose one or more chats. The file itself is not uploaded again. */

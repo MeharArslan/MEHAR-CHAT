@@ -40,6 +40,8 @@ internal fun SettingsTab(rt: ChatRuntime, theme: ThemeChoice, setTheme: (ThemeCh
         ListItem({ Text("Account") }, Modifier.clickable { go("account") }, supportingContent = { Text("Change password, signed-in phones") })
         ListItem({ Text("Storage and data") }, Modifier.clickable { go("storage") }, supportingContent = { Text("Automatic download, space used") })
         ListItem({ Text("Theme") }, supportingContent = { Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { ThemeChoice.entries.forEach { t -> FilterChip(t == theme, { setTheme(t) }, { Text(t.name.lowercase().replaceFirstChar(Char::uppercase)) }) } } })
+        var scale by remember { mutableFloatStateOf(rt.textScale) }
+        ListItem({ Text("Message text size") }, supportingContent = { Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { listOf(.88f to "Small", 1f to "Normal", 1.2f to "Large", 1.45f to "Largest").forEach { (v, l) -> FilterChip(scale == v, { scale = v; rt.textScale = v }, { Text(l) }) } } })
         ListItem({ Text("Encryption") }, supportingContent = { Text("Matrix Olm, by vodozemac ${rt.cryptoVersion}") })
         ListItem({ Text("About MEHAR CHAT") }, supportingContent = { Text("Version ${rt.config.version}") })
         ListItem({ Text("Open-source licences") }, Modifier.clickable { notices = true })

@@ -169,5 +169,5 @@ jobs:
           profile: pixel_5
           ram-size: 3072M
           disk-size: 7000M
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back emulated
           script: E2E_API=${{ matrix.api }} E2E_PART=${{ matrix.part }} bash backend/test/with-postgres.sh bash android/e2e.sh

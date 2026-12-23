@@ -74,7 +74,7 @@ internal fun NewChatScreen(rt: ChatRuntime, back: () -> Unit, open: (String) -> 
             item("number") { ListItem({ Text("Enter a number") }, Modifier.clickable { byNumber = true }, leadingContent = { Icon(Icons.Filled.Add, null) }) }
             if (here.isNotEmpty()) item("h1") { Heading("On MEHAR CHAT") }
             items(here, { it.phone }, { "person" }) { p ->
-                ListItem({ Text(p.name) }, Modifier.clickable(enabled = !busy) { start { rt.openChatWith(p.userId!!) } }, supportingContent = { Text(p.phone) }, leadingContent = { PersonPhoto(rt, p.name, p.userId!!, p.avatar) })
+                ListItem({ Text(p.name) }, Modifier.clickable(enabled = !busy) { start { rt.openChatWith(p.userId!!) } }, supportingContent = { Text(p.phone) }, leadingContent = { PeekPhoto(rt, p.name, p.userId!!, p.avatar) { start { rt.openChatWith(p.userId!!) } } })
             }
             if (allowed && here.isEmpty() && query.isBlank() && !busy) item("none") { Text("None of your contacts has an account yet.", Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
             if (others.isNotEmpty()) item("h2") { Heading("Invite to MEHAR CHAT") }

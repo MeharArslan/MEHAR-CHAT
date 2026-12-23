@@ -64,6 +64,7 @@ interface MessageDao {
     @Query("SELECT COUNT(*) FROM messages WHERE files LIKE '%' || :id || '%'") suspend fun usesFile(id: String): Int
     @Query("DELETE FROM messages WHERE chatId = :chat AND seq <= :upTo") suspend fun clear(chat: String, upTo: Long)
     @Query("DELETE FROM messages WHERE id = :id") suspend fun deleteForMe(id: String)
+    @Query("SELECT m.* FROM messages m JOIN messages_fts f ON m.row = f.rowid WHERE messages_fts MATCH :query AND m.chatId = :chat ORDER BY m.sortKey DESC LIMIT :n") suspend fun searchIn(chat: String, query: String, n: Int): List<MessageRow>
     @Query("SELECT m.* FROM messages m JOIN messages_fts f ON m.row = f.rowid WHERE messages_fts MATCH :query ORDER BY m.row DESC LIMIT :n") suspend fun search(query: String, n: Int): List<MessageRow>
 }
 

@@ -3,6 +3,7 @@ package com.mehar.chat.ui
 import android.Manifest
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
@@ -17,6 +18,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -40,7 +42,7 @@ private enum class Rec { OFF, HOLD, LOCKED }
 
 /** Text, emoji and voice. [send] is called with trimmed text; [voice] with a finished recording. */
 @Composable
-internal fun Composer(rt: ChatRuntime, text: TextFieldValue, setText: (TextFieldValue) -> Unit, editing: Boolean, answering: String?, attach: () -> Unit, say: (String) -> Unit, recording: (Boolean) -> Unit, panel: (Boolean) -> Unit, voice: (VoiceRecorder.Take) -> Unit, send: () -> Unit) {
+internal fun Composer(rt: ChatRuntime, text: TextFieldValue, setText: (TextFieldValue) -> Unit, editing: Boolean, answering: String?, attach: () -> Unit, camera: () -> Unit, say: (String) -> Unit, recording: (Boolean) -> Unit, panel: (Boolean) -> Unit, answer: (@Composable () -> Unit)?, voice: (VoiceRecorder.Take) -> Unit, send: () -> Unit) {
     var emoji by remember { mutableStateOf(false) }; val keys = LocalSoftwareKeyboardController.current; val focus = remember { FocusRequester() }; val focusManager = androidx.compose.ui.platform.LocalFocusManager.current; val haptic = LocalHapticFeedback.current
     var rec by remember { mutableStateOf(Rec.OFF) }; var take by remember { mutableStateOf<VoiceRecorder.Take?>(null) }; var ms by remember { mutableLongStateOf(0) }; val live = remember { mutableStateListOf<Int>() }; var shift by remember { mutableFloatStateOf(0f) }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { yes -> say(if (yes) "Now hold the microphone to record." else "Without the microphone permission voice messages cannot be recorded.") }
@@ -73,14 +75,17 @@ internal fun Composer(rt: ChatRuntime, text: TextFieldValue, setText: (TextField
             Text(duration(t.ms), Modifier.padding(horizontal = 8.dp))
             FilledIconButton({ rt.player.stop(); take = null; voice(t) }, Modifier.size(52.dp)) { Icon(Icons.AutoMirrored.Filled.Send, "Send voice message") }
         } else Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.Bottom) {
-            if (rec == Rec.OFF) TextField(text, setText, Modifier.weight(1f).focusRequester(focus).onFocusChanged { if (it.isFocused) emoji = false }, placeholder = { Text("Message") }, maxLines = 6, shape = RoundedCornerShape(26.dp), keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+            Column(Modifier.weight(1f).clip(RoundedCornerShape(26.dp)).background(MaterialTheme.colorScheme.surfaceContainerHighest)) {
+            answer?.invoke()
+            if (rec == Rec.OFF) TextField(text, setText, Modifier.fillMaxWidth().focusRequester(focus).onFocusChanged { if (it.isFocused) emoji = false }, placeholder = { Text("Message") }, maxLines = 6, keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                 leadingIcon = { IconButton({ if (emoji) { emoji = false; focus.requestFocus(); keys?.show() } else { focusManager.clearFocus(); keys?.hide(); emoji = true } }) { Icon(if (emoji) MIcons.Keyboard else MIcons.Emoji, if (emoji) "Keyboard" else "Emoji") } },
-                trailingIcon = if (editing) null else ({ IconButton(attach) { Icon(MIcons.Attach, "Attach") } }),
-                colors = TextFieldDefaults.colors(focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent))
-            else Row(Modifier.weight(1f).heightIn(min = 56.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                trailingIcon = if (editing) null else ({ Row { IconButton(attach) { Icon(MIcons.Attach, "Attach") }; if (text.text.isEmpty()) IconButton(camera) { Icon(MIcons.Camera, "Take photo") } } }),
+                colors = TextFieldDefaults.colors(focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent, focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent))
+            else Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("●", color = MaterialTheme.colorScheme.error); Text(" " + duration(ms), Modifier.width(56.dp)); Wave(live.toList(), 1f, Modifier.weight(1f).height(32.dp))
                 if (rec == Rec.HOLD) Text(if (shift < -60) "Let go to cancel" else "‹ Slide to cancel", Modifier.padding(start = 8.dp), style = MaterialTheme.typography.bodySmall)
                 else { IconButton({ end(false, false) }) { Icon(Icons.Filled.Delete, "Cancel recording", tint = MaterialTheme.colorScheme.error) }; IconButton({ end(true, true) }) { Icon(MIcons.Stop, "Stop and listen") } }
+            }
             }
             Spacer(Modifier.width(8.dp))
             if (rec == Rec.LOCKED) FilledIconButton({ end(true, false) }, Modifier.size(52.dp)) { Icon(Icons.AutoMirrored.Filled.Send, "Send voice message") }

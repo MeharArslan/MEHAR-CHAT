@@ -15,8 +15,8 @@ android {
         applicationId = "com.mehar.chat"
         minSdk = 26
         targetSdk = 36
-        versionCode = 5
-        versionName = "0.4.1"
+        versionCode = 6
+        versionName = "0.4.2"
         // Phones only. The emulator tests ask for x86_64.
         ndk { abiFilters += (providers.gradleProperty("mehar.abis").orNull ?: "arm64-v8a,armeabi-v7a").split(",") }
         buildConfigField("String", "SERVER_URL", prop("mehar.serverUrl"))

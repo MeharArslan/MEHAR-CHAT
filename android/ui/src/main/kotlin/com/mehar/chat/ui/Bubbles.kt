@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.LocationOn
@@ -31,13 +33,18 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.Placeholder
+import androidx.compose.ui.text.PlaceholderVerticalAlign
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.paging.compose.LazyPagingItems
 import androidx.paging.compose.itemKey
@@ -65,10 +72,10 @@ internal fun Messages(rows: LazyPagingItems<MessageRow>, state: LazyListState, m
             val r = rows[i] ?: return@items
             val older = if (i + 1 < rows.itemCount) rows.peek(i + 1) else null
             val m = remember(r) { r.toCore() }; val day = remember(r.at) { dayOf(r.at) }
-            Column(if (m.id in marked || m.id == flash) Modifier.background(MaterialTheme.colorScheme.primary.copy(alpha = .16f)) else Modifier) {
+            Column(if (m.id in marked) Modifier.background(MaterialTheme.colorScheme.primary.copy(alpha = .16f)) else Modifier) {
                 if (older == null || dayOf(older.at) != day) DayChip(dayLabel(day))
                 if (unreadAfter != null && !m.mine && (m.seq ?: 0) > unreadAfter && (older == null || (older.seq ?: 0) <= unreadAfter)) UnreadLine(unreadCount)
-                Bubble(m, act, onPick)
+                Bubble(m, act, m.id == flash, onPick)
             }
         }
     }
@@ -84,11 +91,12 @@ private fun UnreadLine(n: Int) = Box(Modifier.fillMaxWidth().padding(vertical = 
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun Bubble(m: Message, act: BubbleActions, onPick: (Message) -> Unit) {
+private fun Bubble(m: Message, act: BubbleActions, flash: Boolean, onPick: (Message) -> Unit) {
     val colors = LocalChatColors.current; val slide = remember { Animatable(0f) }; val scope = rememberCoroutineScope(); val haptic = LocalHapticFeedback.current
     val canReply = act.rt != null && !m.deleted && m.seq != null
+    val light by androidx.compose.animation.animateColorAsState(MaterialTheme.colorScheme.primary.copy(alpha = if (flash) .28f else 0f), androidx.compose.animation.core.tween(if (flash) 120 else 500), label = "flash")
     Row(
-        Modifier.fillMaxWidth().padding(vertical = 2.dp).then(if (!canReply) Modifier else Modifier.pointerInput(m.id) {
+        Modifier.fillMaxWidth().background(light, RoundedCornerShape(12.dp)).padding(vertical = 2.dp).then(if (!canReply) Modifier else Modifier.pointerInput(m.id) {
             val far = 64.dp.toPx(); var armed = false
             detectHorizontalDragGestures(onDragStart = { armed = false }, onDragCancel = { scope.launch { slide.animateTo(0f) } }, onDragEnd = { if (slide.value >= far) act.reply(m); scope.launch { slide.animateTo(0f) } }) { change, dx ->
                 val to = (slide.value + dx).coerceIn(0f, far * 1.3f); if (to > 0) change.consume()
@@ -108,10 +116,21 @@ private fun Bubble(m: Message, act: BubbleActions, onPick: (Message) -> Unit) {
                     for (f in m.files) Attachment(act.rt, m, f, act)
                     m.place?.let { PlaceCard(it) { act.place(it) } }
                 }
-                if (quiet || m.text.isNotEmpty()) Text(if (quiet) (if (m.deleted) (if (m.mine) "You deleted this message" else "This message was deleted") else preview(m)) else m.text, Modifier.padding(horizontal = 2.dp), style = MaterialTheme.typography.bodyLarge, fontStyle = if (quiet) FontStyle.Italic else null, color = if (quiet) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface)
-                Row(Modifier.align(Alignment.End), verticalAlignment = Alignment.CenterVertically) {
-                    Text((if (m.edited && !m.deleted) "edited  " else "") + clock(m.at), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (m.mine && !m.deleted) { Spacer(Modifier.width(4.dp)); Ticks(m.state) }
+                val body = if (!quiet) m.text else if (m.deleted) (if (m.mine) "You deleted this message" else "This message was deleted") else preview(m)
+                val time = (if (m.edited && !m.deleted) "edited  " else "") + clock(m.at); val ticks = m.mine && !m.deleted
+                @Composable fun foot(at: Modifier) = Row(at, verticalAlignment = Alignment.CenterVertically) {
+                    Text(time, style = MaterialTheme.typography.labelSmall, maxLines = 1, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (ticks) { Spacer(Modifier.width(4.dp)); Ticks(m.state) }
+                }
+                val style = MaterialTheme.typography.bodyLarge.let { it.copy(fontSize = it.fontSize * (act.rt?.textScale ?: 1f), lineHeight = it.lineHeight * (act.rt?.textScale ?: 1f)) }
+                val ink = if (quiet) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface; val slant = if (quiet) FontStyle.Italic else null
+                // The time sits at the end of the last line when it fits. Urdu and Arabic end on the left, where that would cover text.
+                val rightToLeft = remember(body) { body.any { val d = Character.getDirectionality(it); d == Character.DIRECTIONALITY_RIGHT_TO_LEFT || d == Character.DIRECTIONALITY_RIGHT_TO_LEFT_ARABIC } }
+                if (body.isEmpty() || rightToLeft) { if (body.isNotEmpty()) Text(body, Modifier.padding(horizontal = 2.dp), style = style, fontStyle = slant, color = ink); foot(Modifier.align(Alignment.End)) }
+                else Box(Modifier.fillMaxWidth()) {
+                    val room = with(LocalDensity.current) { (time.length * 6.4f + 8).sp.toPx().plus(if (ticks) 24.dp.toPx() else 0f).toSp() }
+                    Text(buildAnnotatedString { append(body); appendInlineContent("time", " ") }, Modifier.padding(horizontal = 2.dp), style = style, fontStyle = slant, color = ink, inlineContent = mapOf("time" to InlineTextContent(Placeholder(room, 12.sp, PlaceholderVerticalAlign.TextBottom)) {}))
+                    foot(Modifier.align(Alignment.BottomEnd))
                 }
             }
             if (m.reactions.isNotEmpty()) Row(Modifier.padding(horizontal = 6.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHigh).clickable(onClickLabel = "Who reacted") { act.reactions(m) }.padding(horizontal = 8.dp, vertical = 2.dp)) {

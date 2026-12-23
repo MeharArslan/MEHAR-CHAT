@@ -34,19 +34,19 @@ import java.time.format.FormatStyle
 private val hues = listOf(0xFF0B7A5B, 0xFF1565C0, 0xFF8E24AA, 0xFFC2410C, 0xFF00838F, 0xFFAD1457).map { Color(it) }
 
 @Composable
-fun Avatar(name: String, id: String, size: Dp = 48.dp) = Box(Modifier.size(size).clip(CircleShape).background(hues[Math.floorMod(id.hashCode(), hues.size)]), Alignment.Center) {
+fun Avatar(name: String, id: String, size: Dp = 48.dp, shape: androidx.compose.ui.graphics.Shape = CircleShape) = Box(Modifier.size(size).clip(CircleShape).background(hues[Math.floorMod(id.hashCode(), hues.size)]), Alignment.Center) {
     Text(name.trim().take(1).uppercase(), color = Color.White, fontSize = (size.value * .42f).sp, fontWeight = FontWeight.SemiBold)
 }
 
 private val photos = android.util.LruCache<String, androidx.compose.ui.graphics.ImageBitmap>(80)
 /** The person's photo, or their first letter while there is none. */
 @Composable
-fun PersonPhoto(rt: com.mehar.chat.data.ChatRuntime?, name: String, id: String, avatar: String?, size: Dp = 48.dp) {
+fun PersonPhoto(rt: com.mehar.chat.data.ChatRuntime?, name: String, id: String, avatar: String?, size: Dp = 48.dp, shape: androidx.compose.ui.graphics.Shape = CircleShape) {
     val image by androidx.compose.runtime.produceState(avatar?.let { photos.get(it) }, avatar) {
         value = avatar?.let { a -> photos.get(a) ?: rt?.photo(id, a)?.let { f -> kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { android.graphics.BitmapFactory.decodeFile(f.path)?.asImageBitmap() } }?.also { photos.put(a, it) } }
     }
     val i = image
-    if (i == null) Avatar(name, id, size) else androidx.compose.foundation.Image(i, null, Modifier.size(size).clip(CircleShape), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
+    if (i == null) Avatar(name, id, size, shape) else androidx.compose.foundation.Image(i, null, Modifier.size(size).clip(shape), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
 }
 
 fun lastSeenText(ms: Long): String = "last seen " + dayOf(ms).let { d -> if (d == LocalDate.now(zone)) "today at " else if (d == LocalDate.now(zone).minusDays(1)) "yesterday at " else dayLabel(d) + ", " } + clock(ms)
