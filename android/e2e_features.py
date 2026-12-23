@@ -64,7 +64,7 @@ assert sql("SELECT online_visible || last_seen_visible FROM user_settings s JOIN
 sh(*CLI, 'special', '+923001110001', 'off'); chat(B, 'Ali')
 
 # --- swipe to reply, jump to the original
-send('Hisab bhej do'); start(A); b = still(lambda: wait('Hisab bhej do')); y = (b[1] + b[3]) // 2; adb('input', 'swipe', str(b[0] + 40), str(y), str(b[0] + 520), str(y), '350'); wait('Cancel reply'); send('bhej diya REPLY1'); start(B); wait('REPLY1', 30); shot('quote'); assert sum('Hisab bhej do' in t for t in words()) >= 1; tap(still(lambda: wait('Go to message') if find('Go to message') else [b2 for t, d, _, b2 in nodes() if 'Hisab bhej do' in t][-1])); time.sleep(4); no_crash('jump'); shot('afterjump')
+send('Hisab bhej do'); adb('am', 'force-stop', A); chat(A, 'Bilal'); b = still(lambda: wait('Hisab bhej do')); y = (b[1] + b[3]) // 2; adb('input', 'swipe', str(b[0] + 40), str(y), str(b[0] + 520), str(y), '350'); wait('Cancel reply'); send('bhej diya REPLY1'); start(B); wait('REPLY1', 30); shot('quote'); assert sum('Hisab bhej do' in t for t in words()) >= 1; tap(still(lambda: wait('Go to message') if find('Go to message') else [b2 for t, d, _, b2 in nodes() if 'Hisab bhej do' in t][-1])); time.sleep(4); no_crash('jump'); shot('afterjump')
 b = [b2 for t, d, _, b2 in nodes() if 'Hisab bhej do' in t and b2[0] > w * .4][0]; sh('sh', '-c', 'adb exec-out screencap -p > j.png'); px = lambda x: sh('convert', 'j.png', '-format', f'%[pixel:p{{{x},{(b[1] + b[3]) // 2}}}]', 'info:').strip()
 assert px(4) == px(60) == px(w // 3), f'still highlighted: {px(4)} {px(60)} {px(w // 3)}'; ok('swipe to reply; the highlight goes away again')
 
