@@ -88,8 +88,8 @@ export class Phone {
   }
   async openChat(o: Phone) { return (await this.call('POST', '/v1/conversations', { userId: o.userId })).body.id as string; }
 
-  async connect() {
-    this.sock = io(this.w.url, { auth: { token: this.token }, transports: ['websocket'], reconnectionDelay: 100, reconnectionDelayMax: 300 });
+  async connect(front = true) {
+    this.sock = io(this.w.url, { auth: { token: this.token, front }, transports: ['websocket'], reconnectionDelay: 100, reconnectionDelayMax: 300 });
     this.sock.on('receive_message', (m) => this.take([m]));
     this.sock.onAny((type, d) => { if (type !== 'receive_message') { this.events.push({ type, d }); if (d?.seq && type !== 'message_ack') this.cursor = Math.max(this.cursor, d.seq); } });
     await new Promise<void>((ok, bad) => { this.sock!.once('ready', () => ok()); this.sock!.once('connect_error', bad); });

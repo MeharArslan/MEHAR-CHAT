@@ -16,6 +16,7 @@ const HELP = `mehar-chat admin (run on the VPS)
   create-user <phone> <name...>        prints a one-time activation code
   code <phone> activate|new_device|recovery
   inviter <phone> on|off               may invite people from inside the app
+  special <phone> on|off               extra privacy switches only this person gets
   publish-app < app.apk                puts the APK behind the 'Install the app' button of invitations
   crashes [n]                          crash reports people agreed to send
   users | devices <phone> | logs
@@ -41,6 +42,9 @@ try {
   } else if (cmd === 'inviter') {
     if (b !== 'on' && b !== 'off') throw new ApiError(400, 'say on or off');
     await admin.setInviter(await admin.userIdByPhone(arg(a)), b === 'on', 'cli'); console.log('done');
+  } else if (cmd === 'special') {
+    if (b !== 'on' && b !== 'off') throw new ApiError(400, 'say on or off');
+    await admin.setSpecial(await admin.userIdByPhone(arg(a)), b === 'on', 'cli'); console.log('done');
   } else if (cmd === 'publish-app') {
     const dir = join(cfg.DATA_DIR, 'public'), tmp = join(dir, 'new.apk'); await mkdir(dir, { recursive: true });
     await pipeline(process.stdin, createWriteStream(tmp, { mode: 0o600 }));

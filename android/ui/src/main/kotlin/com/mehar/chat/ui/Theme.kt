@@ -5,6 +5,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.sp
 
 enum class ThemeChoice { SYSTEM, LIGHT, DARK }
 
@@ -28,8 +29,14 @@ private val dark = darkColorScheme(
     onSurface = Color(0xFFE4EBE7), onSurfaceVariant = Color(0xFFA3B3AB), outlineVariant = Color(0xFF26332E),
 )
 
+/** Material's wide letter spacing looks loose in a chat. */
+private val type = Typography().run {
+    fun androidx.compose.ui.text.TextStyle.tight() = copy(letterSpacing = 0.sp)
+    copy(titleLarge = titleLarge.tight(), titleMedium = titleMedium.tight(), titleSmall = titleSmall.tight(), bodyLarge = bodyLarge.tight(), bodyMedium = bodyMedium.tight(), bodySmall = bodySmall.tight(), labelLarge = labelLarge.tight(), labelMedium = labelMedium.tight(), labelSmall = labelSmall.tight())
+}
+
 @Composable
 fun MeharTheme(choice: ThemeChoice = ThemeChoice.SYSTEM, content: @Composable () -> Unit) {
     val isDark = when (choice) { ThemeChoice.SYSTEM -> isSystemInDarkTheme(); ThemeChoice.LIGHT -> false; ThemeChoice.DARK -> true }
-    androidx.compose.runtime.CompositionLocalProvider(LocalChatColors provides if (isDark) darkChat else lightChat) { MaterialTheme(if (isDark) dark else light, content = content) }
+    androidx.compose.runtime.CompositionLocalProvider(LocalChatColors provides if (isDark) darkChat else lightChat) { MaterialTheme(if (isDark) dark else light, typography = type, content = content) }
 }

@@ -117,11 +117,19 @@ private fun PrivacyPage(rt: ChatRuntime, go: (String) -> Unit, back: () -> Unit)
                 @Composable fun row(title: String, now: Audience, set: suspend (Audience) -> Unit) = ListItem({ Text(title) }, Modifier.clickable(enabled = !busy) {
                     choosing = Ask(title) { Audience.entries.forEach { a -> Choice(a.label, a == now) { choosing = null; if (a != now) save { set(a) } } } }
                 }, supportingContent = { Text(now.label) })
-                row("Last seen", m.lastSeen) { rt.updateMe(lastSeen = it) }
-                row("Online", m.online) { rt.updateMe(online = it) }
+                if (!m.special) row("Last seen and online", m.lastSeen) { rt.updateMe(lastSeen = it) }
                 row("Profile photo", m.photo) { rt.updateMe(photo = it) }
                 row("About", m.aboutVisible) { rt.updateMe(aboutVisible = it) }
                 ListItem({ Text("Read receipts") }, supportingContent = { Text("If turned off, you won't send or receive blue ticks.") }, trailingContent = { Switch(m.readReceipts, { yes -> save { rt.updateMe(readReceipts = yes) } }, enabled = !busy) })
+            }
+            if (m?.special == true) {
+                HorizontalDivider(Modifier.padding(vertical = 8.dp)); Heading("Special privacy, only on your account")
+                @Composable fun switch(title: String, text: String, on: Boolean, set: suspend (Boolean) -> Unit) = ListItem({ Text(title) }, supportingContent = { Text(text) }, trailingContent = { Switch(on, { yes -> save { set(yes) } }, enabled = !busy) })
+                fun who(yes: Boolean) = if (yes) Audience.EVERYONE else Audience.NOBODY
+                switch("Show when I am online", if (m.online != Audience.NOBODY) "People you chat with see \"online\"." else if (m.lastSeen != Audience.NOBODY) "They see only your last seen, even while you are online." else "They see neither online nor last seen.", m.online != Audience.NOBODY) { rt.updateMe(online = who(it)) }
+                switch("Show my last seen", if (m.lastSeen != Audience.NOBODY) "They see when you last had the app open." else "Hidden.", m.lastSeen != Audience.NOBODY) { rt.updateMe(lastSeen = who(it)) }
+                switch("Show typing and recording", if (m.typing) "They see \"typing…\" and \"recording audio…\"." else "Hidden.", m.typing) { rt.updateMe(typing = it) }
+                Text("What you hide from others, you also do not see of them.", Modifier.padding(16.dp, 4.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             HorizontalDivider(Modifier.padding(vertical = 8.dp))
             ListItem({ Text("Blocked contacts") }, Modifier.clickable { go("blocked") }, supportingContent = { blocked?.let { Text(if (it == 0) "None" else "$it") } })
@@ -162,6 +170,11 @@ private fun NotificationsPage(rt: ChatRuntime, back: () -> Unit) {
         Column(Modifier.padding(pad)) {
             ListItem({ Text("Message text in notifications") }, trailingContent = { Switch(show, { show = it; rt.notifications.showPreview = it }) })
             ListItem({ Text("Show messages on lock screen") }, trailingContent = { Switch(lock, { lock = it; rt.notifications.showOnLockScreen = it }) })
+            HorizontalDivider(Modifier.padding(vertical = 8.dp)); Heading("When the app is closed")
+            var stay by remember { mutableStateOf(rt.stayConnected) }; var battery by remember { mutableStateOf(rt.batteryAllowed) }; val context = LocalContext.current
+            androidx.lifecycle.compose.LifecycleResumeEffect(Unit) { battery = rt.batteryAllowed; onPauseOrDispose { } }
+            ListItem({ Text("Receive messages at once") }, supportingContent = { Text("Stays connected in the background. You are not shown as online. Uses a little more battery, and Android shows a silent notice.") }, trailingContent = { Switch(stay, { stay = it; rt.stayConnected = it }) })
+            if (stay) ListItem({ Text(if (battery) "Allowed to work in the background" else "Allow working in the background") }, if (battery) Modifier else Modifier.clickable { askBattery(context, rt) }, supportingContent = { Text(if (battery) "Android will not put the connection to sleep." else "Without this, Android may delay messages while the screen is off. Tap to allow.") })
         }
     }
 }
@@ -198,4 +211,11 @@ private fun StoragePage(rt: ChatRuntime, back: () -> Unit) {
             Text("Files are kept encrypted on this phone. To free space, delete the messages or the chat. The server erases files after 30 days.", Modifier.padding(16.dp, 4.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
+}
+
+@android.annotation.SuppressLint("BatteryLife") // a messenger that has to be reachable; the person decides
+internal fun askBattery(c: android.content.Context, rt: ChatRuntime) {
+    rt.appLock.expectReturn = true
+    try { c.startActivity(android.content.Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, android.net.Uri.fromParts("package", c.packageName, null))) }
+    catch (_: android.content.ActivityNotFoundException) { try { c.startActivity(android.content.Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) } catch (_: android.content.ActivityNotFoundException) {} }
 }

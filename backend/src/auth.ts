@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import type { Config } from './config.js';
 import type { Db, Tx } from './db.js';
-import { ApiError, assertStrongPin, hashSecret, isPassword, newToken, normalizeCode, normalizePhone, sameBytes, sha256, verifySecret } from './util.js';
+import { ApiError, assertStrongPin, hashSecret, isPassword, MAX_CODE_TRIES, newToken, normalizeCode, normalizePhone, sameBytes, sha256, verifySecret } from './util.js';
 
 export const b64 = (max: number, min = 1) =>
   z.string().max(Math.ceil((max * 4) / 3) + 4).regex(/^[A-Za-z0-9+/]+={0,2}$/).transform((s) => Buffer.from(s, 'base64'))
@@ -70,7 +70,8 @@ export class Auth {
          FROM users u JOIN activation_codes a ON a.user_id = u.id AND a.used_at IS NULL AND a.expires_at > now()
          WHERE u.phone = $1 AND u.status IN ('pending','active') FOR UPDATE OF u, a`, [phone]);
       // One answer for unknown number, wrong code and expired code, so numbers cannot be probed here.
-      if (!row || !sameBytes(row.code_hash, sha256(normalizeCode(input.code)))) return null;
+      if (!row) return null;
+      if (!sameBytes(row.code_hash, sha256(normalizeCode(input.code)))) { await this.wrongCode(t, row.code_id); return null; }
       if (row.purpose === 'new_device' && !(await verifySecret(row.pin_hash, input.pin))) return null;
       if (row.next_device_number > 127) throw new ApiError(409, 'device_numbers_exhausted');
 
@@ -121,12 +122,22 @@ export class Auth {
     });
   }
 
-  /** Tells apart valid, expired and wrong. The code has 60 random bits, so this helps nobody to guess one. */
+  /** Counts a wrong try; the last one ends the code. */
+  private wrongCode(t: Pick<Db, 'rows'>, id: string) {
+    return t.rows('UPDATE activation_codes SET tries = tries + 1, expires_at = CASE WHEN tries + 1 >= $2 THEN now() ELSE expires_at END WHERE id = $1', [id, MAX_CODE_TRIES]);
+  }
+
+  /** Tells apart valid, expired and wrong. Wrong tries are counted, so this cannot be used to find a code. */
   async checkCode(phoneInput: string, code: string) {
-    const r = await this.db.one(
-      `SELECT a.expires_at > now() AS live FROM activation_codes a JOIN users u ON u.id = a.user_id
-       WHERE u.phone = $1 AND a.code_hash = $2 AND a.used_at IS NULL AND u.status IN ('pending','active')`, [normalizePhone(phoneInput), sha256(normalizeCode(code))]);
-    return { status: r ? (r.live ? 'valid' : 'expired') : 'invalid' };
+    return this.db.tx(async (t) => {
+      const r = await t.one(
+        `SELECT a.id, a.code_hash, a.expires_at > now() AS live FROM activation_codes a JOIN users u ON u.id = a.user_id
+         WHERE u.phone = $1 AND a.used_at IS NULL AND u.status IN ('pending','active') FOR UPDATE OF a`, [normalizePhone(phoneInput)]);
+      if (!r) return { status: 'invalid' };
+      if (sameBytes(r.code_hash, sha256(normalizeCode(code)))) return { status: r.live ? 'valid' : 'expired' };
+      if (r.live) await this.wrongCode(t, r.id);
+      return { status: 'invalid' };
+    });
   }
 
   /** The answer is always the same, whether or not the number has an account. */

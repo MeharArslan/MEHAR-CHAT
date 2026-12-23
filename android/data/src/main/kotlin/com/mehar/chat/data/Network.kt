@@ -61,7 +61,7 @@ sealed interface Live {
 }
 
 /** The live connection. Runs only while the app is on screen; in the background FCM takes over. */
-class LiveSocket(private val baseUrl: String, private val api: Api, private val creds: CredentialStore) {
+class LiveSocket(private val baseUrl: String, private val api: Api, private val creds: CredentialStore, private val isFront: () -> Boolean = { true }) {
     @Volatile private var socket: Socket? = null
     val connected get() = socket?.connected() == true
 
@@ -70,8 +70,8 @@ class LiveSocket(private val baseUrl: String, private val api: Api, private val 
         var attempt = 0
         while (currentCoroutineContext().isActive) {
             val c = creds.load() ?: return
-            val inbox = Channel<Any>(Channel.UNLIMITED)
-            val s = IO.socket(baseUrl, IO.Options().apply { forceNew = true; reconnection = false; transports = arrayOf("websocket"); auth = mapOf("token" to c.accessToken) })
+            val inbox = Channel<Any>(Channel.UNLIMITED); drop = { inbox.trySend(Closed(false)) }
+            val s = IO.socket(baseUrl, IO.Options().apply { forceNew = true; reconnection = false; transports = arrayOf("websocket"); auth = mapOf("token" to c.accessToken, "front" to isFront().toString()) })
             s.on("ready") { inbox.trySend(Live.Connected) }
             s.on(Socket.EVENT_CONNECT_ERROR) { a -> inbox.trySend(Closed((a.firstOrNull() as? JSONObject)?.optString("message") == "unauthorized")) }
             s.on(Socket.EVENT_DISCONNECT) { inbox.trySend(Closed(false)) }
@@ -80,13 +80,21 @@ class LiveSocket(private val baseUrl: String, private val api: Api, private val 
             var renew = false
             try {
                 s.connect(); socket = s
-                for (x in inbox) { if (x is Closed) { renew = x.renew; break }; if (x is Live.Connected) attempt = 0; onLive(x as Live) }
+                for (x in inbox) { if (x is Closed) { renew = x.renew; break }; if (x is Live.Connected) { attempt = 0; wake.tryReceive(); front(isFront()) }; onLive(x as Live) }
             } finally { socket = null; s.off(); s.disconnect() }
             try {
-                if (renew) { api.renew(c.accessToken); if (attempt++ > 2) delay(backoff(attempt)) } else delay(backoff(attempt++))
-            } catch (e: SignedOut) { onLive(Live.SignedOutByServer); return } catch (e: IOException) { delay(backoff(attempt++)) } catch (e: ApiException) { delay(backoff(attempt++)) }
+                if (renew) { api.renew(c.accessToken); if (attempt++ > 2) pause(backoff(attempt)) } else pause(backoff(attempt++))
+            } catch (e: SignedOut) { onLive(Live.SignedOutByServer); return } catch (e: IOException) { pause(backoff(attempt++)) } catch (e: ApiException) { pause(backoff(attempt++)) }
         }
     }
+
+    @Volatile private var drop: (() -> Unit)? = null
+    private val wake = Channel<Unit>(Channel.CONFLATED)
+    private suspend fun pause(ms: Long) { withTimeoutOrNull(ms) { wake.receive() } }
+    /** The network changed: the old connection is dead even if nobody has noticed yet. */
+    fun reconnect() { drop?.invoke(); wake.trySend(Unit) }
+    /** Tells the server whether the app is on the screen, which is what others see as "online". */
+    fun front(on: Boolean) { socket?.emit("front", JSONObject().put("on", on)) }
 
     /** Best effort: a lost typing signal does not matter. */
     fun typing(chatId: String, on: Boolean, audio: Boolean = false) { socket?.emit(if (on) "typing_start" else "typing_stop", JSONObject().put("conversationId", chatId).put("what", if (audio) "audio" else "text")) }

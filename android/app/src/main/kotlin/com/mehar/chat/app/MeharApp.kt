@@ -62,7 +62,7 @@ class MainActivity : ComponentActivity() {
         val u = i.data ?: return
         if (u.scheme != "meharchat" || u.host != "activate" || i.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
         val phone = normalizePhone("+" + u.getQueryParameter("p").orEmpty()); val code = u.getQueryParameter("c").orEmpty()
-        if (phone != null && Regex("[A-Z0-9]{12}").matches(code)) invite = Invite(phone, code)
+        if (phone != null && Regex("[0-9]{6}").matches(code)) invite = Invite(phone, code)
     }
 
     override fun onStart() {

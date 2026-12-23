@@ -165,7 +165,7 @@ describe('contacts, avatar, admin', () => {
     expect((await call('GET', '/admin/users')).s).toBe(401); expect((await call('GET', '/admin/users', a.token)).s).toBe(401);
     expect((await a.call('GET', '/admin/users')).status).toBe(404); // not on the public port at all
     expect((await call('POST', '/admin/users', viewer, { phone: '03001234567', name: 'N' })).s).toBe(403);
-    const n = await call('POST', '/admin/users', owner, { phone: '03001234567', name: 'N' }); expect(n.s).toBe(201); expect(n.b.code).toMatch(/^\w{4}-\w{4}-\w{4}$/);
+    const n = await call('POST', '/admin/users', owner, { phone: '03001234567', name: 'N' }); expect(n.s).toBe(201); expect(n.b.code).toMatch(/^\d{6}$/);
     expect((await call('DELETE', `/admin/users/${a.userId}`, viewer)).s).toBe(403);
     expect((await call('GET', '/admin/logs', viewer)).b.logs[0].actor).toBe('admin:malik');
     expect((await call('GET', '/admin/messages', owner)).s).toBe(404);
@@ -281,5 +281,33 @@ describe('password sign-in, code requests, chat list actions', () => {
     await b.call('PATCH', `/v1/conversations/${c}`, { remove: true }); await b.openChat(a); expect((await row(b)).hidden).toBe(false);
     const id = (await a.call('GET', `/v1/conversations/${c}/messages`)).body.messages[0].id; expect((await a.call('GET', `/v1/messages/${id}/info`)).body.sentAt).toBeTruthy(); expect((await b.call('GET', `/v1/messages/${id}/info`)).status).toBe(404);
     a.token = ''; expect((await a.call('POST', '/v1/crash', { app: '0.4.1', model: 'Test', android: '16', trace: 'java.lang.X\n at y' })).status).toBe(202);
+  });
+});
+
+describe('special privacy, silent connections, number codes', () => {
+  const until = async (f: () => unknown) => { for (let i = 0; i < 80 && !f(); i++) await new Promise((r) => setTimeout(r, 25)); if (!f()) throw new Error('timeout'); };
+  it('only chosen people can hide "online" or "typing" alone; last seen still shows', async () => {
+    const { a, b, c } = await setup(); expect((await a.call('PATCH', '/v1/me', { onlineVisible: 'nobody' })).body.error).toBe('not_available'); expect((await a.call('PATCH', '/v1/me', { typingVisible: false })).status).toBe(403);
+    await w.srv.admin.setSpecial(a.userId, true, 't'); expect((await a.call('GET', '/v1/me')).body).toMatchObject({ special: true, typingVisible: true }); expect((await b.call('GET', '/v1/me')).body.special).toBe(false);
+    expect((await a.call('PATCH', '/v1/me', { onlineVisible: 'nobody', typingVisible: false })).status).toBe(204);
+    await b.connect(); await a.connect(); await a.emit('typing_start', { conversationId: c }); await new Promise((r) => setTimeout(r, 200));
+    expect(b.got('user_online')).toEqual([]); expect(b.got('typing_start')).toEqual([]);
+    const seen = async () => (await b.call('GET', `/v1/users/${a.userId}`)).body.presence; expect((await seen()).online).toBeNull();
+    a.offline(); await until(async () => (await seen()).lastSeenAt); await new Promise((r) => setTimeout(r, 100)); expect((await seen()).lastSeenAt).toBeTruthy(); expect((await seen()).online).toBeNull();
+    await a.call('PATCH', '/v1/me', { lastSeenVisible: 'nobody' }); expect((await seen()).lastSeenAt).toBeNull();
+    await w.srv.admin.setSpecial(a.userId, false, 't'); await a.call('PATCH', '/v1/me', { lastSeenVisible: 'everyone' }); expect((await seen()).lastSeenAt).toBeTruthy();
+  });
+  it('a phone connected only for messages gets them at once and is not online', async () => {
+    const { a, b, c } = await setup(); await a.connect(); await b.connect(false); await new Promise((r) => setTimeout(r, 200)); expect(a.got('user_online')).toEqual([]);
+    expect((await a.emit('presence', { userId: b.userId })).presence.online).toBe(false); await a.send(c, b, 'hi'); await until(() => a.got('message_delivered').length);
+    await b.emit('front', { on: true }); await until(() => a.got('user_online').length); await b.emit('front', { on: false }); await until(() => a.got('user_offline').length); expect(a.got('user_offline')[0]!.d.lastSeenAt).toBeTruthy();
+    a.events = []; b.offline(); await new Promise((r) => setTimeout(r, 200)); expect(a.got('user_offline')).toEqual([]);
+  });
+  it('a six-digit code ends after five wrong tries, whichever way they are made', async () => {
+    const { a } = await setup(); await w.srv.admin.setInviter(a.userId, true, 't'); const n = new Phone(w, '+923005550021'), get = async () => (await a.call('POST', '/v1/invites', { phone: n.phone, name: 'N' })).body.code as string;
+    const check = async (code: string) => (await n.call('POST', '/v1/auth/code/check', { phone: n.phone, code })).body.status, bad = (c: string) => String((Number(c) + 1) % 1e6).padStart(6, '0');
+    let code = await get(); expect(code).toMatch(/^\d{6}$/); for (let i = 0; i < 2; i++) expect(await check(bad(code))).toBe('invalid'); for (let i = 0; i < 2; i++) expect((await n.activateRaw(bad(code))).status).toBe(401);
+    expect(await check(code)).toBe('valid'); expect(await check(bad(code))).toBe('invalid'); expect(await check(code)).toBe('expired'); expect((await n.activateRaw(code)).status).toBe(401);
+    code = await get(); await n.activate(code);
   });
 });

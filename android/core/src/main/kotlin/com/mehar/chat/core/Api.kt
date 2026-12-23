@@ -27,7 +27,9 @@ class ServerEvent(val seq: Long, val type: String, val payload: JsonObject)
 class SyncReply(val reset: Boolean, val cursor: Long, val more: Boolean, val events: List<ServerEvent>, val messages: List<IncomingMessage>)
 class RemoteChat(val id: String, val peerId: String, val name: String, val lastSeq: Long, val lastReadSeq: Long, val clearedSeq: Long, val pinnedAt: Long?, val archived: Boolean, val mutedUntil: Long?, val lastAt: Long?, val avatar: String? = null, val blocked: Boolean = false, val markedUnread: Boolean = false, val hidden: Boolean = false)
 class FoundUser(val hash: String, val id: String, val name: String, val avatar: String?)
-data class Me(val id: String, val phone: String, val name: String, val about: String, val avatar: String?, val canInvite: Boolean, val lastSeen: Audience, val online: Audience, val photo: Audience, val aboutVisible: Audience, val readReceipts: Boolean)
+data class Me(val id: String, val phone: String, val name: String, val about: String, val avatar: String?, val canInvite: Boolean, val lastSeen: Audience, val online: Audience, val photo: Audience, val aboutVisible: Audience, val readReceipts: Boolean,
+    /** Extra switches, given on the server to chosen people only. */
+    val special: Boolean = false, val typing: Boolean = true)
 /** Who may see something. CHATS = people I have a chat with; the server does not know my phone contacts. */
 enum class Audience { EVERYONE, CHATS, NOBODY; val wire get() = name.lowercase() }
 /** [online] and [lastSeen] are null when the person hides them. */
@@ -101,13 +103,13 @@ class Api(private val http: HttpPort, private val creds: CredentialStore) {
 
     suspend fun me() = call("GET", "/v1/me").let { o ->
         fun who(k: String) = Audience.entries.firstOrNull { it.wire == o.str(k) } ?: Audience.EVERYONE
-        Me(o.need("id"), o.need("phone"), o.need("displayName"), o.str("about").orEmpty(), o.str("avatar"), o.bool("canInvite"), who("lastSeenVisible"), who("onlineVisible"), who("profileVisible"), who("aboutVisible"), o.bool("readReceipts"))
+        Me(o.need("id"), o.need("phone"), o.need("displayName"), o.str("about").orEmpty(), o.str("avatar"), o.bool("canInvite"), who("lastSeenVisible"), who("onlineVisible"), who("profileVisible"), who("aboutVisible"), o.bool("readReceipts"), o.bool("special"), (o["typingVisible"] as? JsonPrimitive)?.booleanOrNull ?: true)
     }
     /** Null values are left unchanged. */
-    suspend fun updateMe(name: String? = null, about: String? = null, lastSeen: Audience? = null, online: Audience? = null, photo: Audience? = null, aboutVisible: Audience? = null, readReceipts: Boolean? = null) {
+    suspend fun updateMe(name: String? = null, about: String? = null, lastSeen: Audience? = null, online: Audience? = null, photo: Audience? = null, aboutVisible: Audience? = null, readReceipts: Boolean? = null, typing: Boolean? = null) {
         call("PATCH", "/v1/me", buildJsonObject {
             name?.let { put("displayName", it) }; about?.let { put("about", it) }; lastSeen?.let { put("lastSeenVisible", it.wire) }; online?.let { put("onlineVisible", it.wire) }
-            photo?.let { put("profileVisible", it.wire) }; aboutVisible?.let { put("aboutVisible", it.wire) }; readReceipts?.let { put("readReceipts", it) }
+            photo?.let { put("profileVisible", it.wire) }; aboutVisible?.let { put("aboutVisible", it.wire) }; readReceipts?.let { put("readReceipts", it) }; typing?.let { put("typingVisible", it) }
         })
     }
     suspend fun profile(userId: String) = call("GET", "/v1/users/$userId").let { o ->

@@ -104,9 +104,10 @@ private fun WithCode(rt: ChatRuntime, forgot: Boolean, fixed: String?, phone: St
         if (fixed == null) Field("Mobile number", phone, KeyboardType.Phone, set = setPhone)
         if (!forgot) Field("Your name", name, KeyboardType.Text) { name = it.take(60) }
         OutlinedButton(::ask, Modifier.fillMaxWidth().height(52.dp), enabled = !busy && phone.isNotBlank()) { Text(if (asked) "Ask again" else "Get code") }; Spacer(Modifier.height(16.dp))
-        Field("Code", code, KeyboardType.Text, ImeAction.Done, ::check) { code = it.uppercase(); status = null }
+        OutlinedTextField(code, { v -> code = v.filter(Char::isDigit).take(6); status = null; if (code.length == 6) check() }, Modifier.fillMaxWidth(), label = { Text("Code") }, placeholder = { Text("6 digits") }, singleLine = true, readOnly = busy,
+            textStyle = MaterialTheme.typography.headlineSmall.copy(textAlign = androidx.compose.ui.text.style.TextAlign.Center, letterSpacing = androidx.compose.ui.unit.TextUnit(8f, androidx.compose.ui.unit.TextUnitType.Sp)), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, imeAction = ImeAction.Done), keyboardActions = KeyboardActions { check() }); Spacer(Modifier.height(12.dp))
         status?.let { Row(verticalAlignment = Alignment.CenterVertically) { if (good) Icon(Icons.Filled.CheckCircle, null, tint = MaterialTheme.colorScheme.primary); Text(it, color = if (bad) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary) }; Spacer(Modifier.height(12.dp)) }
-        Wide("Verify code", !busy && phone.isNotBlank() && code.count(Char::isLetterOrDigit) >= 12, ::check)
+        Wide("Verify code", !busy && phone.isNotBlank() && code.length == 6, ::check)
         TextButton(back, Modifier.fillMaxWidth()) { Text("Back to sign in") }
     }
 }

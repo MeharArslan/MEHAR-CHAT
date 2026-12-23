@@ -18,7 +18,7 @@ start(A); time.sleep(4); no_crash('other person sees the photo'); ok('the other 
 
 # --- a photo in the chat
 if not find('Attach'): tap(wait('Bilal'))
-tap(still(lambda: wait('Attach'))); tap(still(lambda: wait('Gallery'))); pick_photo(); wait('Send to Bilal', 30); shot('preview'); write('Add a caption', 'dekho PIC1'); tap(still(lambda: wait('Send', exact=True))); wait('PIC1', 30); wait('Sent', 60, True); ok('photo encrypted, uploaded and sent')
+tap(still(lambda: wait('Attach'))); tap(still(lambda: wait('Gallery'))); pick_photo(); wait('Send to Bilal', 30); shot('preview'); write('Add a caption', 'dekho PIC1'); tap(still(lambda: wait('Send', exact=True))); wait('PIC1', 30); ticked(); ok('photo encrypted, uploaded and sent')
 start(B); tap(wait('Ali')); wait('PIC1'); time.sleep(4); shot('photochat'); b = find('Photo', True) or find('Photo'); tap(b); wait('Save', 20); time.sleep(2); shot('viewer'); assert not find('cannot be opened'); back(); ok('photo downloaded, decrypted and opened full screen')
 for f in os.listdir(os.environ['DATA_DIR'] + '/files'):
     x = open(os.environ['DATA_DIR'] + '/files/' + f, 'rb').read(4); assert x[:2] != b'\xff\xd8' and x[:4] != b'%PDF', 'readable file on the server'
@@ -38,8 +38,27 @@ else:
 
 # --- emoji, reaction from the full list, removing it
 start(A); tap(still(lambda: wait('Emoji', exact=True))); wait('Search emoji'); time.sleep(2); tap(still(lambda: wait('Smileys'))); time.sleep(1); shot('emoji'); tap(still(lambda: wait('grinning face'))); time.sleep(.5); tap(still(lambda: wait('Send', exact=True))); start(B); wait('\U0001F600', 30); ok('emoji keyboard')
-start(A); b = still(lambda: wait('\U0001F600')); long(b); wait('Forward'); shot('menu'); tap(wait('More emoji')); write('Search emoji', 'rocket'); tap(still(lambda: wait('rocket', exact=False) if not find('\U0001F680') else find('\U0001F680'))); time.sleep(2); start(B); wait('\U0001F680', 30); shot('reaction'); ok('any emoji as reaction, seen by the other person')
+start(A); b = still(lambda: wait('\U0001F600')); long(b); wait('Cancel selection'); shot('menu'); tap(wait('More emoji')); tap(still(lambda: wait('Search emoji'))); write('Type to search', 'rocket'); tap(still(lambda: wait('rocket', exact=False) if not find('\U0001F680') else find('\U0001F680'))); time.sleep(2); start(B); wait('\U0001F680', 30); shot('reaction'); ok('any emoji as reaction, seen by the other person')
 start(A); tap(still(lambda: wait('\U0001F680'))); tap(still(lambda: wait('Tap to remove'))); time.sleep(2); start(B); time.sleep(2); assert not find('\U0001F680'); ok('own reaction removed on both sides')
+
+# --- press and hold anywhere on a message selects it
+chat(A, 'Bilal'); b = wait('PIC1'); long(b); wait('Cancel selection'); assert find('1', True); shot('select'); tap(wait('Cancel selection'))
+b = still(lambda: find('Photo', True) or wait('Photo')); long(b); wait('Cancel selection'); assert not find('Save', True), 'the photo opened instead'; tap(wait('Cancel selection')); time.sleep(.5)
+b = still(lambda: wait('\U0001F600')); long([20, b[1], 60, b[3]]); wait('Cancel selection'); b2 = wait('PIC1'); tap(b2); time.sleep(.6); assert find('2', True), 'second one not added: ' + str(words()); shot('select2'); tap(wait('Cancel selection'))
+if find('Play', True): b = find('Play', True); long([b[2] + 60, b[1], b[2] + 160, b[3]]); wait('Cancel selection'); tap(wait('Cancel selection'))
+ok('press and hold selects: on the picture, the caption, beside the bubble and on a voice message; a tap adds another')
+
+# --- messages arrive while the app is closed, without being online
+home(B); adb('input', 'keyevent', 'KEYCODE_HOME'); time.sleep(2); chat(A, 'Bilal'); time.sleep(2); assert not find('online', True), 'shown as online while closed'
+send('band app mein BG1'); end = time.time() + 15
+while time.time() < end and not find('Delivered', True): time.sleep(.5)
+assert find('Delivered', True), 'one tick only: ' + str(words()); assert 'Ready for new messages' in adb('dumpsys', 'notification', '--noredact'); shot('background'); assert 'BG1' in adb('dumpsys', 'notification', '--noredact'), 'no notification'; ok('two ticks and a notification while the app is closed')
+
+# --- special privacy: online hidden, last seen shown
+sh(*CLI, 'special', '+923001110001', 'on'); adb('am', 'force-stop', A); home(A); tap(wait('Settings', exact=True)); tap(still(lambda: wait('Privacy'))); wait('Special privacy', 20); tap(still(lambda: wait('Show when I am online'))); shot('special')
+l = [b4 for t, d, c4, b4 in nodes() if 'online' in t and 'Show' in t]; y = (l[0][1] + l[0][3]) // 2; tap([w - 130, y, w - 90, y + 20]); time.sleep(2)
+assert sql("SELECT online_visible || last_seen_visible FROM user_settings s JOIN users u ON u.id = s.user_id WHERE phone = '+923001110001'") == 'nobodyeveryone', 'switch did nothing'; shot('special2'); ok('special privacy: online hidden, last seen kept')
+sh(*CLI, 'special', '+923001110001', 'off'); start(B); 
 
 # --- swipe to reply, jump to the original
 send('Hisab bhej do'); start(A); b = still(lambda: wait('Hisab bhej do')); y = (b[1] + b[3]) // 2; adb('input', 'swipe', str(b[0] + 40), str(y), str(b[0] + 520), str(y), '350'); wait('Cancel reply'); send('bhej diya REPLY1'); start(B); wait('REPLY1', 30); shot('quote'); assert sum('Hisab bhej do' in t for t in words()) >= 1; tap(still(lambda: wait('Go to message') if find('Go to message') else [b2 for t, d, _, b2 in nodes() if 'Hisab bhej do' in t][-1])); time.sleep(4); no_crash('jump'); shot('afterjump')
@@ -77,7 +96,7 @@ for _ in range(4):
 s = find('Shutter') or find('Take photo', True) or find('shutter'); shot('camera')
 if not s: print('SKIP camera: this emulator has no camera app that can be pressed: ' + str(words())[:300]); adb('am', 'force-stop', 'com.android.camera2')
 else:
-    tap(s); time.sleep(4); tap(find('Done') or find('OK') or wait('Done')); wait('Send to Bilal', 30); tap(still(lambda: wait('Send', exact=True))); wait('Sent', 60, True) if not find('Read', True) else None; ok('photo from the camera')
+    tap(s); time.sleep(4); tap(find('Done') or find('OK') or wait('Done')); wait('Send to Bilal', 30); tap(still(lambda: wait('Send', exact=True))); ticked(); ok('photo from the camera')
 
 # --- current location
 sh('adb', 'emu', 'geo', 'fix', '74.3587', '31.5204', check=False); start(A); tap(still(lambda: wait('Attach'))); tap(still(lambda: wait('Location'))); tap(still(lambda: wait('Send my current location'))); time.sleep(2)
@@ -100,16 +119,18 @@ adb('am', 'crash', B); time.sleep(3); adb('logcat', '-c', check=False); start(B)
 chat(A, 'Bilal'); tap(still(lambda: wait('Attach'))); tap(still(lambda: wait('Location'))); wait('Send the place'); time.sleep(5); shot('map'); tap(wait('Send the place')); wait('Open in maps', 40); chat(B, 'Ali'); wait('Open in maps', 40); shot('place'); ok('location sent and shown')
 
 # --- forward, delete for everyone, delete chat, unread mark
-chat(A, 'Bilal'); send('aage bhejo FWD1'); b = still(lambda: wait('FWD1')); long(b); tap(still(lambda: wait('Forward'))); wait('Forward to'); tap(still(lambda: wait('Bilal_Lahore'))); tap(wait('Send (1)')); chat(B, 'Ali'); wait('Forwarded', 30); ok('forward')
+chat(A, 'Bilal'); send('aage bhejo FWD1'); b = still(lambda: wait('FWD1')); long(b); tap(still(lambda: wait('Forward', exact=True))); wait('Forward to'); tap(still(lambda: wait('Bilal_Lahore'))); tap(wait('Send (1)')); chat(B, 'Ali'); wait('Forwarded', 30); ok('forward')
 start(A); b = [x for x in nodes() if 'FWD1' in x[0]][-1][3]; long(b); tap(still(lambda: wait('Delete', exact=True))); tap(still(lambda: wait('Delete for everyone'))); wait('You deleted this message'); start(B); wait('This message was deleted', 30); ok('delete for everyone')
 home(B); long(wait('Ali')); tap(still(lambda: wait('Mark as unread'))); time.sleep(3); assert sql('SELECT count(*) FROM conversation_members WHERE marked_unread') == '1'; long(wait('Ali')); shot('chatmenu'); tap(still(lambda: wait('Delete chat'))); wait('keeps their copy'); tap(still(lambda: [b3 for t, d, _, b3 in nodes() if t == 'Delete chat'][-1])); wait('No chats yet', 20); chat(A, 'Bilal'); wait('FWD1'); ok('delete chat removes only my copy')
 
 # --- the same account on a cleared phone: number and password, no code
 adb('pm', 'clear', B); adb('pm', 'grant', B, 'android.permission.POST_NOTIFICATIONS'); start(B); write('Mobile number', '03001110002'); write('Password', 'galat12345'); hide(); tap(still(lambda: [b4 for t, d, _, b4 in nodes() if t == 'Sign in'][-1])); wait('Wrong number or password')
 b = [x for x in nodes() if 'EditText' in x[2]][-1][3]; tap(b); adb('input', 'keyevent', 'KEYCODE_MOVE_END'); adb('input', 'keyevent', *['67'] * 12); adb('input', 'text', PW); hide(); tap(still(lambda: [b4 for t, d, _, b4 in nodes() if t == 'Sign in'][-1])); wait('Settings', 60, True); ok('sign in on a new phone with number and password')
-start(A); send('naye phone par SECRET8'); wait('Sent', 30, True) if not find('Read', True) else None; start(B); wait('SECRET8', 60); ok('and messages reach it')
+start(A); send('naye phone par SECRET8'); ticked(); start(B); wait('SECRET8', 60); ok('and messages reach it')
 
 # --- a new person asks for a code; the inviter approves on the phone; nothing happens on the server's command line
 adb('pm', 'clear', B); adb('pm', 'grant', B, 'android.permission.POST_NOTIFICATIONS', check=False); start(B); tap(wait('Create new account')); write('Mobile number', '03007770001'); write('Your name', 'Nayi'); hide(); tap(still(lambda: wait('Get code'))); wait('Request sent'); shot('request')
-home(A); tap(wait('Settings', exact=True)); tap(still(lambda: wait('Invite people'))); wait('Nayi', 30); shot('asked'); tap(wait('Approve')); tap(still(lambda: wait('Make link'))); t = wait('/i#p=923007770001&c='); code = re.search(r'&c=([A-Z0-9]{12})', ' '.join(words()))[1]; back()
-start(B); b = [x for x in nodes() if 'EditText' in x[2]][-1][3]; tap(b); adb('input', 'text', code); hide(); tap(still(lambda: wait('Verify code'))); wait('Choose a password'); pins(PW2); wait('No chats yet', 60); ok('new account: request, approval on the phone, code, password')
+home(A); tap(wait('Settings', exact=True)); tap(still(lambda: wait('Invite people'))); wait('Nayi', 30); shot('asked'); tap(wait('Send code')); time.sleep(4)
+if not six(): back()
+code = six(); assert code, str(words()); shot('codesent'); back()
+start(B); b = [x for x in nodes() if 'EditText' in x[2]][-1][3]; tap(b); adb('input', 'text', code); wait('Choose a password'); pins(PW2); wait('No chats yet', 60); ok('new account: request, approval on the phone, code, password')

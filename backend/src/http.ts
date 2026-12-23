@@ -50,7 +50,7 @@ function finish(app: express.Express) {
 }
 
 const INVITE_SCRIPT = `var p=new URLSearchParams(location.hash.slice(1)),n=p.get('p')||'',c=p.get('c')||'',a=document.getElementById('open');
-if(/^[0-9]{8,15}$/.test(n)&&/^[A-Z0-9]{12}$/.test(c)){a.href='meharchat://activate?p='+n+'&c='+c}else{a.remove();document.getElementById('bad').hidden=false}`;
+if(/^[0-9]{8,15}$/.test(n)&&/^[0-9]{6}$/.test(c)){a.href='meharchat://activate?p='+n+'&c='+c}else{a.remove();document.getElementById('bad').hidden=false}`;
 const INVITE_SCRIPT_HASH = 'sha256-' + createHash('sha256').update(INVITE_SCRIPT).digest('base64');
 const INVITE_PAGE = `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>MEHAR CHAT invitation</title>
 <style>:root{color-scheme:light dark}body{font:17px/1.5 system-ui,sans-serif;margin:0;min-height:100vh;display:grid;place-items:center;background:light-dark(#f1f5f2,#0f1714);color:light-dark(#14201b,#e4ebe7)}
@@ -138,7 +138,7 @@ export function publicApp({ db, cfg, auth, messages, files, admin, limits, rt }:
   // --- profile and settings
   app.get('/v1/me', async (_q, r) => {
     r.json(await db.one(
-      `SELECT u.id, u.phone, u.display_name AS "displayName", u.about, u.avatar_file AS avatar, u.can_invite AS "canInvite", s.about_visible AS "aboutVisible", s.last_seen_visible AS "lastSeenVisible",
+      `SELECT u.id, u.phone, u.display_name AS "displayName", u.about, u.avatar_file AS avatar, u.can_invite AS "canInvite", u.special_privacy AS "special", s.typing_visible AS "typingVisible", s.about_visible AS "aboutVisible", s.last_seen_visible AS "lastSeenVisible",
          s.online_visible AS "onlineVisible", s.profile_visible AS "profileVisible", s.read_receipts AS "readReceipts"
        FROM users u JOIN user_settings s ON s.user_id = u.id WHERE u.id = $1`, [me(r).userId]));
   });
@@ -146,14 +146,18 @@ export function publicApp({ db, cfg, auth, messages, files, admin, limits, rt }:
   app.patch('/v1/me', json, async (q, r) => {
     const b = parse(z.strictObject({
       displayName: z.string().trim().min(1).max(60).optional(), about: z.string().max(140).optional(),
-      lastSeenVisible: who.optional(), onlineVisible: who.optional(), profileVisible: who.optional(), aboutVisible: who.optional(), readReceipts: z.boolean().optional(),
+      lastSeenVisible: who.optional(), onlineVisible: who.optional(), profileVisible: who.optional(), aboutVisible: who.optional(), readReceipts: z.boolean().optional(), typingVisible: z.boolean().optional(),
     }), q.body);
     await db.tx(async (t) => {
+      // Hiding only "online" or only "typing" is for chosen people. For everyone else "online" goes with "last seen".
+      const special = (await t.one('SELECT special_privacy AS on FROM users WHERE id = $1', [me(r).userId]))!.on as boolean;
+      if (!special && (b.onlineVisible !== undefined || b.typingVisible !== undefined)) throw new ApiError(403, 'not_available');
+      if (!special) b.onlineVisible = b.lastSeenVisible;
       await t.rows('UPDATE users SET display_name = coalesce($2, display_name), about = coalesce($3, about) WHERE id = $1', [me(r).userId, b.displayName ?? null, b.about ?? null]);
       await t.rows(
         `UPDATE user_settings SET last_seen_visible = coalesce($2, last_seen_visible), online_visible = coalesce($3, online_visible),
-           profile_visible = coalesce($4, profile_visible), read_receipts = coalesce($5, read_receipts), about_visible = coalesce($6, about_visible) WHERE user_id = $1`,
-        [me(r).userId, b.lastSeenVisible ?? null, b.onlineVisible ?? null, b.profileVisible ?? null, b.readReceipts ?? null, b.aboutVisible ?? null]);
+           profile_visible = coalesce($4, profile_visible), read_receipts = coalesce($5, read_receipts), about_visible = coalesce($6, about_visible), typing_visible = coalesce($7, typing_visible) WHERE user_id = $1`,
+        [me(r).userId, b.lastSeenVisible ?? null, b.onlineVisible ?? null, b.profileVisible ?? null, b.readReceipts ?? null, b.aboutVisible ?? null, b.typingVisible ?? null]);
     });
     r.sendStatus(204);
   });

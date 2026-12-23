@@ -6,6 +6,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
@@ -66,7 +67,8 @@ class Notifications(private val c: Context) {
     init {
         c.getSystemService(NotificationManager::class.java).createNotificationChannels(listOf(
             NotificationChannel(MESSAGES, "Messages", NotificationManager.IMPORTANCE_HIGH).apply { enableVibration(true); lockscreenVisibility = Notification.VISIBILITY_PRIVATE },
-            NotificationChannel(SYNC, "Checking for messages", NotificationManager.IMPORTANCE_MIN)))
+            NotificationChannel(SYNC, "Checking for messages", NotificationManager.IMPORTANCE_MIN),
+            NotificationChannel(STAY, "Background connection", NotificationManager.IMPORTANCE_MIN).apply { setShowBadge(false) }))
     }
     fun message(chat: Chat, m: Message) {
         if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(c, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
@@ -87,9 +89,35 @@ class Notifications(private val c: Context) {
         val open = c.packageManager.getLaunchIntentForPackage(c.packageName)?.putExtra(EXTRA_PAGE, "people")?.setAction("people") ?: return
         NotificationManagerCompat.from(c).notify(3, base(MESSAGES).setContentTitle("Someone asked for a code").setContentText("Open Invite people to answer").setAutoCancel(true).setContentIntent(PendingIntent.getActivity(c, 3, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)).build())
     }
+    /** Android asks for a visible notice while an app stays connected. It is silent and can be hidden in the phone's settings. */
+    fun connected(): Notification = base(STAY).setContentTitle("Ready for new messages").setOngoing(true).setSilent(true).setPriority(NotificationCompat.PRIORITY_MIN).build()
     fun syncing(): Notification = base(SYNC).setContentTitle("Checking for messages").build()
     fun clear(chatId: String) = NotificationManagerCompat.from(c).cancel(chatId, 2)
     fun clearAll() = NotificationManagerCompat.from(c).cancelAll()
     private fun base(channel: String) = NotificationCompat.Builder(c, channel).setSmallIcon(R.drawable.ic_mehar_notify).setColor(0xFF0B7A5B.toInt())
-    companion object { const val EXTRA_CHAT = "mehar.chatId"; const val EXTRA_PAGE = "mehar.page"; private const val MESSAGES = "messages"; private const val SYNC = "sync" }
+    companion object { const val EXTRA_CHAT = "mehar.chatId"; internal const val STAY = "stay"; const val EXTRA_PAGE = "mehar.page"; private const val MESSAGES = "messages"; private const val SYNC = "sync" }
+}
+
+/** Keeps the connection open while the app is closed, so that messages arrive at once and the sender gets two ticks. */
+class StayConnected : android.app.Service() {
+    override fun onBind(intent: Intent?) = null
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val rt = ChatRuntime.getOrNull()?.takeIf { it.ready }
+        try { androidx.core.app.ServiceCompat.startForeground(this, 2, (rt ?: return END.also { stopSelf() }).notifications.connected(), if (Build.VERSION.SDK_INT >= 34) android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING else 0) }
+        catch (_: RuntimeException) { stopSelf(); return END } // not allowed right now; the next start of the app tries again
+        if (!rt.stayConnected) { stopSelf(); return END }
+        rt.background.value = true
+        return START_STICKY
+    }
+    override fun onDestroy() { ChatRuntime.getOrNull()?.background?.value = false; super.onDestroy() }
+    companion object {
+        private const val END = START_NOT_STICKY
+        fun start(c: Context) { try { ContextCompat.startForegroundService(c, Intent(c, StayConnected::class.java)) } catch (_: RuntimeException) {} }
+        fun stop(c: Context) { c.stopService(Intent(c, StayConnected::class.java)) }
+    }
+}
+
+/** After the phone restarts or the app is updated. */
+class StartAgain : android.content.BroadcastReceiver() {
+    override fun onReceive(c: Context, i: Intent) { if (i.action == Intent.ACTION_BOOT_COMPLETED || i.action == Intent.ACTION_MY_PACKAGE_REPLACED) { ChatRuntime.getOrNull()?.takeIf { it.ready && it.stayConnected }?.let { StayConnected.start(c) }; SyncWorker.start(c) } }
 }

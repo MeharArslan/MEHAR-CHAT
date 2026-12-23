@@ -38,6 +38,12 @@ import com.mehar.chat.data.ChatRuntime
 import com.mehar.chat.data.VoiceRecorder
 import kotlinx.coroutines.delay
 
+/** The emoji panel is as high as this phone's own keyboard, so that nothing jumps when they change places. */
+private object KeyboardSize {
+    var last by mutableStateOf(0.dp)
+    @Composable fun Watch() { val d = androidx.compose.ui.platform.LocalDensity.current; val h = WindowInsets.ime.getBottom(d) - WindowInsets.navigationBars.getBottom(d); LaunchedEffect(h) { delay(150); if (h > 0) last = with(d) { h.toDp() } } }
+}
+
 private enum class Rec { OFF, HOLD, LOCKED }
 
 /** Text, emoji and voice. [send] is called with trimmed text; [voice] with a finished recording. */
@@ -65,6 +71,7 @@ internal fun Composer(rt: ChatRuntime, text: TextFieldValue, setText: (TextField
     LifecycleStartEffect(Unit) { onStopOrDispose { end(true, true) } }
     DisposableEffect(Unit) { onDispose { rt.recorder.cancel(); take?.file?.delete(); if (rt.player.now.value?.id == "preview") rt.player.stop() } }
 
+    KeyboardSize.Watch()
     Column {
         val t = take
         if (t != null) Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -106,7 +113,7 @@ internal fun Composer(rt: ChatRuntime, text: TextFieldValue, setText: (TextField
                 }, shape = androidx.compose.foundation.shape.CircleShape, color = if (rec == Rec.HOLD) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary) { Box(contentAlignment = Alignment.Center) { Icon(MIcons.Mic, "Hold to record", tint = MaterialTheme.colorScheme.onPrimary) } }
             }
         }
-        if (emoji && take == null) EmojiPicker(Modifier.fillMaxWidth().height(320.dp), { searching = it }) { e ->
+        if (emoji && take == null) EmojiPicker(Modifier.fillMaxWidth().height(maxOf(300.dp, KeyboardSize.last)), { searching = it }, { setText(eraseBefore(text)) }) { e ->
             val s = text.selection; setText(TextFieldValue(text.text.replaceRange(s.min, s.max, e), TextRange(s.min + e.length)))
         }
     }

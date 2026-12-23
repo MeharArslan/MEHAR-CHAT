@@ -59,7 +59,7 @@ open class RealServerTest {
         assertEquals("wrong_pin", assertFailsWith<ApiException> { a.api.recoveryInvite(n.phone, "111112") }.code); Phone(n.phone).activate(a.api.recoveryInvite(n.phone, "739154").code)
         b.api.updateMe(name = "Bilal", about = "Lahore", lastSeen = Audience.NOBODY, aboutVisible = Audience.CHATS, readReceipts = false)
         val me = b.api.me(); assertEquals(listOf<Any?>("Bilal", "Lahore", Audience.NOBODY, Audience.CHATS, false, null), listOf(me.name, me.about, me.lastSeen, me.aboutVisible, me.readReceipts, me.avatar))
-        a.api.profile(me.id).let { assertEquals("Lahore", it.about); assertNull(it.lastSeen); assertEquals(false, it.online) }
+        a.api.profile(me.id).let { assertEquals("Lahore", it.about); assertNull(it.lastSeen); assertNull(it.online) }; assertEquals("not_available", assertFailsWith<ApiException> { b.api.updateMe(typing = false) }.code); cli("special", b.phone, "on"); b.api.updateMe(typing = false, online = Audience.EVERYONE, lastSeen = Audience.EVERYONE); assertTrue(b.api.me().special && !b.api.me().typing); assertEquals(false, a.api.profile(me.id).online)
         assertEquals(me.id, a.api.lookup(listOf(phoneHash(b.phone))).single().id)
         a.api.block(me.id, true); a.engine.refreshChats(); assertTrue(a.store.chat(c)!!.blocked); assertEquals("Bilal", a.api.blocked().single().second); assertEquals("", b.api.profile(a.creds.c!!.userId).about)
         a.api.block(me.id, false); a.engine.refreshChats(); assertFalse(a.store.chat(c)!!.blocked)
@@ -112,7 +112,7 @@ open class RealServerTest {
         assertEquals("invalid_login", assertFailsWith<ApiException> { login("wrong-one-1") }.code); login("Lahore#2026"); n.engine.refreshChats()
         b.engine.refreshChats(); b.engine.compose(c, "dono par"); b.ok(); n.engine.sync(); a.engine.sync(); assertEquals(listOf("dono par"), n.texts(c)); assertEquals(listOf("dono par"), a.texts(c))
         n.engine.markRead(c); a.engine.sync(); assertEquals(0, a.store.chat(c)!!.unread) // read on one phone, read on the other
-        n.api.requestCode("+923007770001", "Koi"); assertEquals(CodeStatus.INVALID, n.api.checkCode("+923007770001", "ABCDEFGHJKLM"))
+        n.api.requestCode("+923007770001", "Koi"); assertEquals(CodeStatus.INVALID, n.api.checkCode("+923007770001", "123456"))
     }
 
     @Test fun fullConversationWithTicks() = real {

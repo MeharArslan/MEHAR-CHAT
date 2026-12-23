@@ -1,4 +1,4 @@
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual, randomInt } from 'node:crypto';
 import argon2 from 'argon2';
 
 export class ApiError extends Error {
@@ -9,8 +9,9 @@ export const sha256 = (v: string | Buffer) => createHash('sha256').update(v).dig
 export const newToken = () => randomBytes(32).toString('base64url');
 export const sameBytes = (a: Buffer, b: Buffer) => a.length === b.length && timingSafeEqual(a, b);
 
-const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // 32 symbols, no 0/O/1/I
-export const newCode = () => [...randomBytes(12)].map((b) => ALPHABET[b & 31]).join(''); // 60 bits
+/** Six digits, like every other app. Few enough to guess, so five wrong tries end a code (see Auth.wrongCode) and it lives a day at most. */
+export const newCode = () => String(randomInt(0, 1_000_000)).padStart(6, '0');
+export const MAX_CODE_TRIES = 5;
 export const normalizeCode = (c: string) => c.toUpperCase().replace(/[^A-Z0-9]/g, '');
 
 const ARGON = { type: argon2.argon2id, memoryCost: 19456, timeCost: 2, parallelism: 1 } as const;

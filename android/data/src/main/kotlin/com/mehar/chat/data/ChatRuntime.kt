@@ -2,9 +2,11 @@ package com.mehar.chat.data
 
 import android.content.Context
 import android.os.Build
-import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
-import androidx.lifecycle.repeatOnLifecycle
+import android.net.ConnectivityManager
+import android.net.Network
 import androidx.paging.InvalidatingPagingSourceFactory
 import androidx.paging.Pager
 import androidx.paging.PagingConfig
@@ -36,13 +38,14 @@ class ChatRuntime private constructor(private val context: Context, val config: 
     val db: ChatDatabase = Room.databaseBuilder(context, ChatDatabase::class.java, "mehar-chat.db").addMigrations(ChatDatabase.FROM_1, ChatDatabase.FROM_2).build()
     private val http = OkHttpPort(config.serverUrl)
     val api = Api(http, creds)
+    private val ui = context.getSharedPreferences("mehar_chat_media", Context.MODE_PRIVATE)
     val media = MediaFiles(context, api, http)
     val recorder = VoiceRecorder(context, media)
     val player = SoundPlayer(context, scope)
     val places = PlaceFinder(context)
     val tiles = MapTiles(context, config.version)
     private val store = RoomStore(db, box, media::remove)
-    private val live = LiveSocket(config.serverUrl, api, creds)
+    private val live = LiveSocket(config.serverUrl, api, creds) { front.value }
     val notifications = Notifications(context)
     val phoneBook = PhoneBook(context)
     val appLock = AppLock(context)
@@ -57,6 +60,16 @@ class ChatRuntime private constructor(private val context: Context, val config: 
 
     private val _user = MutableStateFlow<Login>(Login.Loading)
     val login: StateFlow<Login> = _user
+    private val front = MutableStateFlow(false)
+    /** True while [StayConnected] runs. */
+    internal val background = MutableStateFlow(false)
+    /** Receive messages at once while the app is closed, without Google's push. On until push is set up. */
+    var stayConnected: Boolean get() = ui.getBoolean("stay", config.push == null)
+        set(v) { ui.edit().putBoolean("stay", v).apply(); if (v) stayReachable() else StayConnected.stop(context) }
+    /** Android may put the connection to sleep unless the person allows the app to work in the background. */
+    val batteryAllowed get() = context.getSystemService(android.os.PowerManager::class.java).isIgnoringBatteryOptimizations(context.packageName)
+    var batteryAsked: Boolean get() = ui.getBoolean("battery", false); set(v) = ui.edit().putBoolean("battery", v).apply()
+    fun stayReachable() { if (stayConnected && login.value is Login.In) StayConnected.start(context) }
     private val _online = MutableStateFlow<Set<String>>(emptySet())
     val online: StateFlow<Set<String>> = _online
     /** chatId -> time the signal ends by itself. */
@@ -76,12 +89,21 @@ class ChatRuntime private constructor(private val context: Context, val config: 
 
     init {
         crashes.install()
-        scope.launch { setUser(creds.load()) }
+        scope.launch { setUser(creds.load()); if (login.value !is Login.In) StayConnected.stop(context) }
         scope.launch(Dispatchers.Main.immediate) {
-            ProcessLifecycleOwner.get().lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                login.collectLatest { if (it is Login.In) withContext(Dispatchers.Default) { live.run(::onLive) } }
-            }
+            ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
+                override fun onStart(owner: LifecycleOwner) { front.value = true; live.front(true); stayReachable() }
+                override fun onStop(owner: LifecycleOwner) { front.value = false; live.front(false) }
+            })
+            // Connected while the app is on the screen, and also while the background connection is switched on.
+            combine(login, front, background) { l, f, b -> (l as? Login.In)?.takeIf { f || b } }.distinctUntilChanged().collectLatest { if (it != null) withContext(Dispatchers.Default) { live.run(::onLive) } }
         }
+        // Mobile data or Wi-Fi came back or changed: connect now instead of waiting for the next try.
+        context.getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+            private var last: Network? = null; private var lost = false
+            override fun onAvailable(network: Network) { val again = lost || last != null && last != network; last = network; lost = false; if (again) live.reconnect() }
+            override fun onLost(network: Network) { if (network == last) lost = true }
+        })
     }
 
     private fun setUser(c: Credentials?) {
@@ -116,12 +138,12 @@ class ChatRuntime private constructor(private val context: Context, val config: 
         db.state().saveNumber(NumberRow(FALLBACK_AT, System.currentTimeMillis()))
         setUser(c)
         config.push?.let { Push.start(context, it) }
-        SyncWorker.start(context); SyncWorker.keepAlive(context, config.push != null)
+        stayReachable(); SyncWorker.start(context); SyncWorker.keepAlive(context, config.push != null)
     }
     suspend fun loginWithPin(pin: String) { setUser(api.login(pin)); config.push?.let { Push.start(context, it) }; SyncWorker.start(context) } // logout removed the push token
     /** Keeps messages and keys on this phone; the PIN opens them again. */
     suspend fun logout() { try { api.logout() } catch (_: IOException) {} catch (_: SignedOut) {} catch (_: ApiException) {}; lock() }
-    private suspend fun lock() { notifications.clearAll(); creds.load()?.let { val c = it.with("", ""); creds.save(c); setUser(c) } }
+    private suspend fun lock() { StayConnected.stop(context); notifications.clearAll(); creds.load()?.let { val c = it.with("", ""); creds.save(c); setUser(c) } }
 
     // ---------- messages ----------
 
@@ -155,7 +177,6 @@ class ChatRuntime private constructor(private val context: Context, val config: 
     var autoLoadOn: Int get() = ui.getInt("auto", 2); set(v) = ui.edit().putInt("auto", v).apply()
     /** Size of the text in messages, 1 = normal. */
     var textScale: Float get() = ui.getFloat("text", 1f); set(v) = ui.edit().putFloat("text", v).apply()
-    private val ui = context.getSharedPreferences("mehar_chat_media", Context.MODE_PRIVATE)
     /** Null when it worked, else the reason. */
     suspend fun load(f: FileRef): String? = try { media.fetch(f); null } catch (_: IOException) { "No connection. Try again." } catch (e: ApiException) { if (e.status == 404) "This file is no longer on the server." else "This file cannot be opened." } catch (_: SignedOut) { "Signed out." }
     suspend fun edit(id: String, text: String) { awaitEngine()?.edit(id, text); push() }
@@ -217,8 +238,8 @@ class ChatRuntime private constructor(private val context: Context, val config: 
     // ---------- profile, privacy ----------
 
     suspend fun loadMe() { _me.value = api.me() }
-    suspend fun updateMe(name: String? = null, about: String? = null, lastSeen: Audience? = null, online: Audience? = null, photo: Audience? = null, aboutVisible: Audience? = null, readReceipts: Boolean? = null) {
-        api.updateMe(name, about, lastSeen, online, photo, aboutVisible, readReceipts); loadMe()
+    suspend fun updateMe(name: String? = null, about: String? = null, lastSeen: Audience? = null, online: Audience? = null, photo: Audience? = null, aboutVisible: Audience? = null, readReceipts: Boolean? = null, typing: Boolean? = null) {
+        api.updateMe(name, about, lastSeen, online, photo, aboutVisible, readReceipts, typing); loadMe()
     }
     /** A finished JPEG, or null to remove the photo. */
     suspend fun setPhoto(data: ByteArray?) {

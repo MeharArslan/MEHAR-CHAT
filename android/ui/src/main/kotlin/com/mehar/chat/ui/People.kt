@@ -103,29 +103,33 @@ internal fun Heading(text: String) = Text(text, Modifier.padding(16.dp, 16.dp, 1
 
 /** Makes a one-time link and hands it to WhatsApp or any other app. [recovery] = the person has an account but lost the phone or the PIN. */
 @Composable
-internal fun InviteDialog(rt: ChatRuntime, phone: String, savedName: String, recovery: Boolean, close: () -> Unit) {
+internal fun InviteDialog(rt: ChatRuntime, phone: String, savedName: String, recovery: Boolean, now: Boolean = false, close: () -> Unit) {
     val scope = rememberSafeScope(rt); val context = LocalContext.current
-    var name by remember { mutableStateOf(savedName) }; var pin by remember { mutableStateOf("") }; var link by remember { mutableStateOf<String?>(null) }; var problem by remember { mutableStateOf<String?>(null) }; var busy by remember { mutableStateOf(false) }
+    var name by remember { mutableStateOf(savedName) }; var pin by remember { mutableStateOf("") }; var link by remember { mutableStateOf<String?>(null) }; var code by remember { mutableStateOf<String?>(null) }; var problem by remember { mutableStateOf<String?>(null) }; var busy by remember { mutableStateOf(false) }
     fun share(whatsApp: Boolean) {
         rt.appLock.expectReturn = true
-        sendInvite(context, phone, (if (recovery) "Your new MEHAR CHAT link:" else "Join me on MEHAR CHAT:") + "\n$link\n\nIt works once, only for $phone, for 3 days. Do not forward it.", whatsApp); close()
+        sendInvite(context, phone, codeText(code!!, link!!), whatsApp)
     }
+    fun make() { busy = true; problem = null; scope.launch {
+            problem = attempt { val i = if (recovery) rt.api.recoveryInvite(phone, pin) else rt.api.invite(phone, name.trim()); code = i.code; link = rt.inviteLink(i); share(true) }; busy = false
+    } }
+    LaunchedEffect(Unit) { if (now && !recovery && name.isNotBlank()) make() }
     AlertDialog(close, {
-        if (link == null) TextButton({ busy = true; problem = null; scope.launch {
-            problem = attempt { link = rt.inviteLink(if (recovery) rt.api.recoveryInvite(phone, pin) else rt.api.invite(phone, name.trim())) }; busy = false
-        } }, enabled = !busy && if (recovery) pin.length >= 6 else name.isNotBlank()) { Text(if (busy) "Please wait…" else "Make link") }
+        if (link == null) TextButton(::make, enabled = !busy && if (recovery) pin.length >= 6 else name.isNotBlank()) { Text(if (busy) "Please wait…" else "Send on WhatsApp") }
         else TextButton({ share(true) }) { Text("WhatsApp") }
-    }, dismissButton = { if (link == null) TextButton(close) { Text("Cancel") } else TextButton({ share(false) }) { Text("Other app") } },
-        title = { Text(if (recovery) "New link for $savedName" else "Invite ${savedName.ifEmpty { phone }}") },
+    }, dismissButton = { if (link == null) TextButton(close) { Text("Cancel") } else Row { TextButton(close) { Text("Done") }; TextButton({ share(false) }) { Text("Other app") } } },
+        title = { Text(if (recovery) "New code for $savedName" else "Invite ${savedName.ifEmpty { phone }}") },
         text = {
             Column {
-                if (link != null) { Text("Ready. Send it only to $phone: whoever opens it first gets the account."); Spacer(Modifier.height(12.dp)); SelectionContainer { Text(link!!, style = MaterialTheme.typography.bodySmall) } }
-                else if (recovery) { Text("Use this for a lost phone or a forgotten password. When the link is used, their old phone is signed out. Make sure it is really them who asked, then enter YOUR password."); Spacer(Modifier.height(12.dp)); PasswordField("Your password", pin) { pin = it } }
-                else { Text("An account is made for $phone. The link fills in the number and code by itself."); Spacer(Modifier.height(12.dp)); Field("Name", name, KeyboardType.Text) { name = it.take(60) } }
+                if (link != null) { Text("Send this code only to $phone. It works once and for one day."); Spacer(Modifier.height(12.dp)); SelectionContainer { Text(code!!, style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.SemiBold) } }
+                else if (recovery) { Text("Use this for a lost phone or a forgotten password. When the code is used, their old phone is signed out. Make sure it is really them who asked, then enter YOUR password."); Spacer(Modifier.height(12.dp)); PasswordField("Your password", pin) { pin = it } }
+                else { Text("An account is made for $phone. They get a 6-digit code and a link that fills it in."); Spacer(Modifier.height(12.dp)); Field("Name", name, KeyboardType.Text) { name = it.take(60) } }
                 Problem(problem)
             }
         })
 }
+
+private fun codeText(code: String, link: String) = "*$code* is your MEHAR CHAT code.\n\nDo not share it with anyone. It works once and for one day.\n\nOpen the app or install it here:\n$link"
 
 private fun sendInvite(c: Context, phone: String, text: String, whatsApp: Boolean) {
     val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
@@ -139,7 +143,7 @@ private fun sendInvite(c: Context, phone: String, text: String, whatsApp: Boolea
 /** For people the admin allowed to invite: everyone with an account or an open invitation. */
 @Composable
 internal fun PeoplePage(rt: ChatRuntime, open: (String) -> Unit, back: () -> Unit) {
-    var list by remember { mutableStateOf<List<Person>?>(null) }; var asked by remember { mutableStateOf<List<CodeRequest>>(emptyList()) }; val news by rt.asked.collectAsStateWithLifecycle(); val scope = rememberSafeScope(rt); var problem by remember { mutableStateOf<String?>(null) }; var pick by remember { mutableStateOf<Person?>(null) }; var add by remember { mutableStateOf(false) }
+    var list by remember { mutableStateOf<List<Person>?>(null) }; var asked by remember { mutableStateOf<List<CodeRequest>>(emptyList()) }; val news by rt.asked.collectAsStateWithLifecycle(); val scope = rememberSafeScope(rt); var problem by remember { mutableStateOf<String?>(null) }; var pick by remember { mutableStateOf<Person?>(null) }; var quick by remember { mutableStateOf(false) }; var add by remember { mutableStateOf(false) }
     fun load() { scope.launch { problem = attempt { rt.api.people().let { (a, b) -> asked = a; list = b } } } }
     LaunchedEffect(pick, add, news) { load() }
     if (add) { NewChatScreen(rt, { add = false }, open); return }
@@ -149,16 +153,16 @@ internal fun PeoplePage(rt: ChatRuntime, open: (String) -> Unit, back: () -> Uni
             problem?.let { item("p") { Text(it, Modifier.padding(16.dp), color = MaterialTheme.colorScheme.error) } }
             if (asked.isNotEmpty()) item("rh") { Heading("Asked for a code") }
             items(asked, { "r" + it.phone }) { r ->
-                ListItem({ Text(r.name.ifBlank { r.phone }) }, supportingContent = { Column { Text(r.phone + if (r.member) " · forgot password or new phone" else " · wants to join"); Row { TextButton({ pick = Person(r.phone, r.name.ifBlank { r.phone }, if (r.member) "active" else "pending") }) { Text("Approve") }; TextButton({ scope.launch { problem = attempt { rt.api.dismissRequest(r.phone) }; load() } }) { Text("Ignore") } } } }, leadingContent = { Avatar(r.name.ifBlank { "?" }, r.phone) })
+                ListItem({ Text(r.name.ifBlank { r.phone }) }, supportingContent = { Column { Text(r.phone + if (r.member) " · forgot password or new phone" else " · wants to join"); Row { TextButton({ quick = true; pick = Person(r.phone, r.name.ifBlank { r.phone }, if (r.member) "active" else "pending") }) { Text("Send code") }; TextButton({ scope.launch { problem = attempt { rt.api.dismissRequest(r.phone) }; load() } }) { Text("Ignore") } } } }, leadingContent = { Avatar(r.name.ifBlank { "?" }, r.phone) })
             }
             item("ph") { Heading("People") }
             items(list.orEmpty(), { it.phone }) { p ->
                 ListItem({ Text(p.name) }, supportingContent = { Text(p.phone + when (p.status) { "pending" -> " · invited, not joined yet"; "disabled" -> " · switched off"; else -> "" }) }, leadingContent = { Avatar(p.name, p.phone) },
-                    trailingContent = { if (p.status != "disabled") TextButton({ pick = p }) { Text("New link") } })
+                    trailingContent = { if (p.status != "disabled") TextButton({ pick = p }) { Text("New code") } })
             }
         }
     }
-    pick?.let { p -> InviteDialog(rt, p.phone, p.name, p.status == "active") { pick = null } }
+    pick?.let { p -> InviteDialog(rt, p.phone, p.name, p.status == "active", quick) { pick = null; quick = false } }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

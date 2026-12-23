@@ -29,8 +29,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
@@ -62,11 +66,11 @@ fun ChatScreen(rt: ChatRuntime, chatId: String, me: String, back: () -> Unit) {
     val list = rememberLazyListState(); val snack = remember { SnackbarHostState() }; val clip = LocalClipboardManager.current
     var verify by remember { mutableStateOf(false) }; var info by remember { mutableStateOf(false) }
     val connection by rt.connections.collectAsStateWithLifecycle(); var peer by remember(chatId) { mutableStateOf<Profile?>(null) }
-    var picked by remember { mutableStateOf<Message?>(null) }; var marked by remember { mutableStateOf<List<Message>>(emptyList()) }; var react by remember { mutableStateOf<Message?>(null) }; var who by remember { mutableStateOf<String?>(null) }
+    var marked by remember { mutableStateOf<List<Message>>(emptyList()) }; var react by remember { mutableStateOf<Message?>(null) }; var who by remember { mutableStateOf<String?>(null) }
     var reply by remember { mutableStateOf<Message?>(null) }; var editing by remember { mutableStateOf<Message?>(null) }; var delete by remember { mutableStateOf<List<Message>>(emptyList()) }; var forward by remember { mutableStateOf<List<String>>(emptyList()) }; var about by remember { mutableStateOf<Message?>(null) }
     var text by remember(chatId) { mutableStateOf<TextFieldValue?>(null) }; var flash by remember { mutableStateOf<String?>(null) }; var target by remember { mutableStateOf<String?>(null) }
     var attach by remember { mutableStateOf(false) }; var preview by remember { mutableStateOf<List<Picked>>(emptyList()) }; var place by remember { mutableStateOf(false) }; var viewer by remember { mutableStateOf<Pair<Message, FileRef>?>(null) }; var photo by remember { mutableStateOf(false) }
-    var unread by remember(chatId) { mutableStateOf<Unread?>(null) }; var shown by remember(chatId) { mutableStateOf(false) }; var front by remember { mutableStateOf(false) }; var menu by remember { mutableStateOf(false) }; var search by remember { mutableStateOf(false) }; var panel by remember { mutableStateOf(false) }
+    var unread by remember(chatId) { mutableStateOf<Unread?>(null) }; var shown by remember(chatId) { mutableStateOf(false) }; var front by remember { mutableStateOf(false) }; var spot by remember { mutableStateOf<Rect?>(null) }; var area by remember { mutableStateOf(Rect.Zero) }; var menu by remember { mutableStateOf(false) }; var search by remember { mutableStateOf(false) }; var panel by remember { mutableStateOf(false) }
     val c = chat; val name = c?.name.orEmpty()
     fun say(t: String) { scope.launch { snack.showSnackbar(t) } }
     fun act(run: suspend () -> Unit) { scope.launch { attempt(run)?.let { snack.showSnackbar(it) } } }
@@ -114,10 +118,21 @@ fun ChatScreen(rt: ChatRuntime, chatId: String, me: String, back: () -> Unit) {
     Scaffold(
         containerColor = LocalChatColors.current.canvas, contentWindowInsets = WindowInsets(0), snackbarHost = { SnackbarHost(snack) },
         topBar = {
-            if (marked.isNotEmpty()) TopAppBar({ Text("${marked.size}") }, navigationIcon = { IconButton({ marked = emptyList() }) { Icon(Icons.Filled.Close, "Cancel selection") } }, actions = {
-                if (marked.any { it.text.isNotEmpty() }) TextButton({ clip.setText(AnnotatedString(marked.sortedBy { it.sortKey }.joinToString("\n") { it.text })); marked = emptyList(); say("Copied") }) { Text("Copy") }
-                if (marked.none { it.deleted || it.unreadable || it.files.any { f -> f.local } }) IconButton({ forward = marked.sortedBy { it.sortKey }.map { it.id } }) { Icon(MIcons.Forward, "Forward") }
+            if (marked.isNotEmpty()) TopAppBar({ Text("${marked.size}") }, colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surfaceContainer), navigationIcon = { IconButton({ marked = emptyList() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Cancel selection") } }, actions = {
+                val m = marked.singleOrNull(); val list = marked.sortedBy { it.sortKey }; var more by remember { mutableStateOf(false) }
+                fun end() { marked = emptyList() }
+                if (m != null && !m.deleted && m.seq != null) IconButton({ end(); editing = null; reply = m }) { Icon(MIcons.Reply, "Reply") }
                 IconButton({ delete = marked }) { Icon(Icons.Filled.Delete, "Delete") }
+                if (marked.none { it.deleted || it.unreadable || it.files.any { f -> f.local } }) IconButton({ forward = list.map { it.id } }) { Icon(MIcons.Forward, "Forward") }
+                val copy = marked.any { it.text.isNotEmpty() }; val info = m != null && m.mine && !m.deleted && m.seq != null
+                val edit = info && m!!.files.isEmpty() && m.place == null && System.currentTimeMillis() - m.at < 15 * 60_000; val again = m != null && m.mine && m.state == MessageState.FAILED
+                if (copy || info || again) IconButton({ more = true }) { Icon(Icons.Filled.MoreVert, "More") }
+                DropdownMenu(more, { more = false }) {
+                    if (again) DropdownMenuItem({ Text("Send again") }, { more = false; end(); act { rt.retry(m!!.id) } })
+                    if (info) DropdownMenuItem({ Text("Info") }, { more = false; end(); about = m })
+                    if (copy) DropdownMenuItem({ Text("Copy") }, { more = false; clip.setText(AnnotatedString(list.mapNotNull { it.text.ifEmpty { null } }.joinToString("\n"))); end(); say("Copied") })
+                    if (edit) DropdownMenuItem({ Text("Edit") }, { more = false; end(); reply = null; editing = m; text = TextFieldValue(m!!.text, TextRange(m.text.length)) })
+                }
             }) else TopAppBar(
                 navigationIcon = { IconButton(back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
                 title = {
@@ -151,12 +166,15 @@ fun ChatScreen(rt: ChatRuntime, chatId: String, me: String, back: () -> Unit) {
                     TextButton({ act { rt.acceptNewKeys(chatId) } }) { Text(if (c.hold) "Send anyway" else "OK") }
                 }
             }
-            Box(Modifier.weight(1f)) {
-                val actions = remember(chatId, name, me) {
+            Box(Modifier.weight(1f).clipToBounds().onGloballyPositioned { area = it.boundsInRoot() }) {
+                val actions = remember(chatId, name, me, c?.avatar) {
                     BubbleActions(rt, name, me, open = { m, f -> if (f.kind == FileKind.IMAGE || f.kind == FileKind.VIDEO) viewer = m to f else act { openElsewhere(context, rt, f, false) } }, load = { f -> scope.launch { rt.load(f)?.let { snack.showSnackbar(it) } } }, place = { openMap(context, rt, it) },
-                        reply = { editing = null; reply = it }, jump = ::jump, reactions = { who = it.id }, tap = { m -> if (marked.isEmpty()) false else { marked = if (marked.any { it.id == m.id }) marked.filter { it.id != m.id } else marked + m; true } })
+                        reply = { editing = null; reply = it }, jump = ::jump, reactions = { who = it.id }, tap = { m -> if (marked.isEmpty()) false else { marked = if (marked.any { it.id == m.id }) marked.filter { it.id != m.id } else marked + m; true } },
+                        forward = { forward = listOf(it.id) }, selecting = { marked.isNotEmpty() }, bounds = { spot = it }, face = { mine -> val my by rt.me.collectAsStateWithLifecycle(); if (mine) PersonPhoto(rt, my?.name ?: "Me", me, my?.avatar, 42.dp) else PersonPhoto(rt, name, c?.peerId ?: "", c?.avatar, 42.dp) })
                 }
-                Messages(rows, list, Modifier, actions, unread?.after, unread?.count ?: 0, marked.map { it.id }.toSet(), flash) { m -> if (marked.isEmpty()) picked = m else actions.tap(m) }
+                Messages(rows, list, Modifier, actions, unread?.after, unread?.count ?: 0, marked.map { it.id }.toSet(), flash) { m -> spot = null; if (marked.isEmpty()) marked = listOf(m) else actions.tap(m) }
+                val one = marked.singleOrNull()?.takeIf { !it.deleted && !it.unreadable && it.seq != null }; val at = spot
+                if (one != null && at != null) ReactionPill(one.reactions[me], at, area, { e -> marked = emptyList(); act { rt.react(one.id, if (one.reactions[me] == e) "" else e) } }) { marked = emptyList(); react = one }
                 if (rows.loadState.refresh is LoadState.Loading && rows.itemCount == 0) CircularProgressIndicator(Modifier.align(Alignment.Center))
                 if (rows.itemCount == 0 && rows.loadState.refresh is LoadState.NotLoading) Text("Messages here are end-to-end encrypted.\nSay salam to start.", Modifier.align(Alignment.Center), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 val away by remember { derivedStateOf { list.firstVisibleItemIndex > 8 } }
@@ -184,29 +202,6 @@ fun ChatScreen(rt: ChatRuntime, chatId: String, me: String, back: () -> Unit) {
             AttachItem("Document", MIcons.Document) { leaveFor { documents.launch(arrayOf("*/*")) } }
             AttachItem("Audio", MIcons.Music) { leaveFor { documents.launch(arrayOf("audio/*")) } }
             AttachItem("Location", Icons.Filled.LocationOn) { attach = false; place = true }
-        }
-    }
-    picked?.let { m ->
-        val done = { picked = null }
-        ModalBottomSheet(done, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-            if (!m.deleted && m.seq != null) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp), Arrangement.SpaceEvenly, Alignment.CenterVertically) {
-                for (e in listOf("👍", "❤️", "😂", "😮", "😢", "🙏")) TextButton({ done(); act { rt.react(m.id, if (m.reactions[me] == e) "" else e) } }, contentPadding = PaddingValues(6.dp), modifier = Modifier.background(if (m.reactions[me] == e) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent, androidx.compose.foundation.shape.CircleShape)) { Text(e, style = MaterialTheme.typography.headlineSmall) }
-                FilledTonalIconButton({ done(); react = m }) { Icon(Icons.Filled.Add, "More emoji") }
-            }
-            @Composable fun action(label: String, run: () -> Unit) = ListItem({ Text(label) }, Modifier.clickable { done(); run() }, colors = ListItemDefaults.colors(containerColor = Color.Transparent))
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                if (m.state == MessageState.FAILED && m.mine) action("Send again") { act { rt.retry(m.id) } }
-                if (!m.deleted) {
-                    if (m.seq != null) action("Reply") { editing = null; reply = m }
-                    if (!m.unreadable && m.files.none { it.local }) action("Forward") { forward = listOf(m.id) }
-                    if (m.text.isNotEmpty()) action("Copy") { clip.setText(AnnotatedString(m.text)); say("Copied") }
-                    if (m.mine && m.seq != null && m.files.isEmpty() && m.place == null && System.currentTimeMillis() - m.at < 15 * 60_000) action("Edit") { reply = null; editing = m; text = TextFieldValue(m.text, TextRange(m.text.length)) }
-                    if (m.mine && m.seq != null) action("Message info") { about = m }
-                }
-                action("Select") { marked = listOf(m) }
-                action("Delete") { delete = listOf(m) }
-                Spacer(Modifier.navigationBarsPadding().height(12.dp))
-            }
         }
     }
     react?.let { m -> ModalBottomSheet({ react = null }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) { EmojiPicker(Modifier.fillMaxWidth().fillMaxHeight(.7f).navigationBarsPadding()) { e -> react = null; act { rt.react(m.id, e) } } } }
@@ -253,6 +248,19 @@ internal fun typingNow(t: Typing?): String? {
 private fun AttachItem(label: String, icon: ImageVector, go: () -> Unit) = Column(Modifier.width(96.dp).clickable(onClick = go).padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
     Surface(Modifier.size(56.dp), androidx.compose.foundation.shape.CircleShape, MaterialTheme.colorScheme.primaryContainer) { Box(contentAlignment = Alignment.Center) { Icon(icon, null, tint = MaterialTheme.colorScheme.onPrimaryContainer) } }
     Spacer(Modifier.height(6.dp)); Text(label, style = MaterialTheme.typography.labelMedium)
+}
+
+/** Floats above the selected message, or below it when there is no room. */
+@Composable
+private fun ReactionPill(mine: String?, message: Rect, list: Rect, pick: (String) -> Unit, more: () -> Unit) {
+    val d = androidx.compose.ui.platform.LocalDensity.current; val high = with(d) { 60.dp.toPx() }; if (list.height < high) return
+    val above = message.top - list.top - high; val y = if (above >= 0) above else (message.bottom - list.top).coerceAtMost(list.height - high)
+    Surface(Modifier.padding(horizontal = 10.dp).fillMaxWidth().offset { androidx.compose.ui.unit.IntOffset(0, y.toInt()) }.height(56.dp), androidx.compose.foundation.shape.CircleShape, MaterialTheme.colorScheme.surfaceContainerHigh, shadowElevation = 6.dp) {
+        Row(Modifier.padding(horizontal = 8.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+            for (e in listOf("👍", "❤️", "😂", "😮", "😢", "🙏")) Box(Modifier.size(46.dp).clip(androidx.compose.foundation.shape.CircleShape).background(if (mine == e) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent).clickable { pick(e) }, Alignment.Center) { Text(e, style = MaterialTheme.typography.headlineMedium) }
+            Box(Modifier.size(38.dp).clip(androidx.compose.foundation.shape.CircleShape).background(MaterialTheme.colorScheme.onSurface.copy(alpha = .16f)).clickable(onClick = more), Alignment.Center) { Icon(Icons.Filled.Add, "More emoji") }
+        }
+    }
 }
 
 /** The message being answered, inside the same rounded box as the text. */

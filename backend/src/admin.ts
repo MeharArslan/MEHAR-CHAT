@@ -67,6 +67,14 @@ export class Admin {
     await audit(this.db, actor, on ? 'inviter.on' : 'inviter.off', userId);
   }
 
+  async setSpecial(userId: string, on: boolean, actor: string) {
+    await this.db.tx(async (t) => {
+      await t.rows('UPDATE users SET special_privacy = $2 WHERE id = $1', [userId, on]);
+      if (!on) await t.rows('UPDATE user_settings SET online_visible = last_seen_visible, typing_visible = true WHERE user_id = $1', [userId]);
+      await audit(t, actor, on ? 'special.on' : 'special.off', userId);
+    });
+  }
+
   /** The code is shown once and stored only as a hash. A new code cancels the previous one. */
   async issueCode(userId: string, purpose: 'activate' | 'new_device' | 'recovery', actor: string) {
     const code = newCode();
@@ -78,10 +86,10 @@ export class Admin {
       await t.rows('DELETE FROM activation_codes WHERE user_id = $1 AND used_at IS NULL', [userId]);
       const r = await t.one(
         `INSERT INTO activation_codes (user_id, purpose, code_hash, expires_at) VALUES ($1,$2,$3, now() + $4 * interval '1 hour') RETURNING expires_at`,
-        [userId, purpose, sha256(code), this.cfg.CODE_TTL_HOURS]);
+        [userId, purpose, sha256(code), Math.min(24, this.cfg.CODE_TTL_HOURS)]);
       await t.rows('DELETE FROM code_requests WHERE phone = (SELECT phone FROM users WHERE id = $1)', [userId]);
       await audit(t, actor, `code.${purpose}`, userId);
-      return { code: code.match(/.{4}/g)!.join('-'), purpose, expiresAt: r.expires_at as Date };
+      return { code, purpose, expiresAt: r.expires_at as Date };
     });
   }
 
@@ -111,7 +119,7 @@ export class Admin {
 
   users() {
     return this.db.rows(
-      `SELECT u.id, u.phone, u.display_name AS name, u.status, u.can_invite AS inviter, u.created_at AS "createdAt", u.last_seen_at AS "lastSeenAt",
+      `SELECT u.id, u.phone, u.display_name AS name, u.status, u.can_invite AS inviter, u.special_privacy AS special, u.created_at AS "createdAt", u.last_seen_at AS "lastSeenAt",
          (SELECT count(*)::int FROM devices d WHERE d.user_id = u.id AND d.revoked_at IS NULL) AS devices
        FROM users u WHERE u.status <> 'deleted' ORDER BY u.created_at`);
   }

@@ -2,25 +2,38 @@ package com.mehar.chat.ui
 
 import android.content.Context
 import android.graphics.Paint
-import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.horizontalScroll
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.*
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
 
 internal class Emoji(val text: String, val words: String, val skins: List<String>)
 internal class EmojiGroup(val name: String, val list: List<Emoji>)
@@ -47,33 +60,65 @@ internal object EmojiBook {
     }
 }
 
-/** Categories, search, recent, often used; long press shows skin tones. */
+/**
+ * One long list with small headings, the groups as icons at the bottom, search on demand. The pictures are the phone's own emoji.
+ * [erase] is null where there is nothing to delete, for example when choosing a reaction.
+ */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun EmojiPicker(modifier: Modifier = Modifier, onSearch: (Boolean) -> Unit = {}, pick: (String) -> Unit) {
-    val c = LocalContext.current; val groups by produceState<List<EmojiGroup>?>(null) { value = EmojiBook.load(c) }
-    var query by remember { mutableStateOf("") }; var tab by remember { mutableIntStateOf(0) }; var tones by remember { mutableStateOf<Emoji?>(null) }
-    val recent = remember { EmojiBook.recent(c) }; val often = remember { EmojiBook.frequent(c).take(16) }
+internal fun EmojiPicker(modifier: Modifier = Modifier, onSearch: (Boolean) -> Unit = {}, erase: (() -> Unit)? = null, pick: (String) -> Unit) {
+    val c = LocalContext.current; val groups by produceState<List<EmojiGroup>?>(null) { value = EmojiBook.load(c) }; val scope = rememberCoroutineScope()
+    var query by remember { mutableStateOf("") }; var searching by remember { mutableStateOf(false) }; var tones by remember { mutableStateOf<Emoji?>(null) }; val state = rememberLazyGridState()
+    val recent = remember { (EmojiBook.recent(c) + EmojiBook.frequent(c)).distinct().take(32) }; val focus = remember { FocusRequester() }
     fun choose(e: String) { EmojiBook.used(c, e); pick(e) }
-    Column(modifier) {
-        OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp).onFocusChanged { onSearch(it.isFocused) }, placeholder = { Text("Search emoji") }, singleLine = true)
-        val g = groups
-        if (g == null) { Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }; return@Column }
-        if (query.isBlank()) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
-            (listOf("Recent") + g.map { it.name }).forEachIndexed { i, n -> FilterChip(tab == i, { tab = i }, { Text(n) }, Modifier.padding(horizontal = 3.dp)) }
-        }
-        val byText = remember(g) { g.flatMap { it.list }.associateBy { it.text } }
-        val shown = remember(g, query, tab) {
-            when { query.isNotBlank() -> query.lowercase().trim().split(' ').let { q -> g.flatMap { it.list }.filter { e -> q.all { w -> e.words.split(' ').any { it.startsWith(w) } } }.sortedBy { !it.words.startsWith(q[0]) } }; tab > 0 -> g[tab - 1].list; else -> emptyList() }
-        }
-        LazyVerticalGrid(GridCells.Adaptive(46.dp), Modifier.fillMaxWidth().weight(1f), contentPadding = PaddingValues(8.dp)) {
-            @Composable fun cell(e: String, full: Emoji?) = Box(Modifier.size(46.dp).semantics { contentDescription = full?.words?.substringBefore("  ")?.take(40) ?: e }.combinedClickable(onLongClick = { if (full?.skins?.isNotEmpty() == true) tones = full }, onClick = { choose(e) }), Alignment.Center) { Text(e, fontSize = 26.sp) }
-            fun title(t: String) = item(span = { GridItemSpan(maxLineSpan) }) { Text(t, Modifier.padding(8.dp), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-            if (query.isBlank() && tab == 0) {
-                if (recent.isEmpty()) title("Emoji you use will be here")
-                else { title("Recently used"); items(recent) { cell(it, byText[it]) }; if (often.isNotEmpty()) { title("Often used"); items(often) { cell(it, byText[it]) } } }
-            } else if (shown.isEmpty()) title("Nothing found") else items(shown) { cell(it.text, it) }
+    LaunchedEffect(searching) { onSearch(searching); if (searching) runCatching { focus.requestFocus() } }
+    BackHandler(searching) { searching = false; query = "" }
+    Surface(modifier, color = MaterialTheme.colorScheme.surfaceContainer, shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)) {
+        Column {
+            Row(Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (searching) {
+                    IconButton({ searching = false; query = "" }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Close search") }
+                    TextField(query, { query = it }, Modifier.weight(1f).focusRequester(focus), placeholder = { Text("Type to search") }, singleLine = true, colors = TextFieldDefaults.colors(focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent, focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent))
+                } else {
+                    IconButton({ searching = true }) { Icon(Icons.Filled.Search, "Search emoji", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    Box(Modifier.weight(1f), Alignment.Center) { Box(Modifier.size(36.dp, 4.dp).clip(CircleShape).background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .4f))) }
+                    if (erase != null) IconButton(erase) { Icon(MIcons.Backspace, "Delete", Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) } else Spacer(Modifier.size(48.dp))
+                }
+            }
+            val g = groups
+            if (g == null) { Box(Modifier.fillMaxWidth().weight(1f), Alignment.Center) { CircularProgressIndicator() }; return@Column }
+            val byText = remember(g) { g.flatMap { it.list }.associateBy { it.text } }
+            val sections = remember(g) { (if (recent.isEmpty()) emptyList() else listOf(EmojiGroup("Recent", recent.map { byText[it] ?: Emoji(it, "", emptyList()) }))) + g }
+            val starts = remember(sections) { sections.runningFold(0) { at, x -> at + 1 + x.list.size } }
+            val found = remember(g, query) { if (query.isBlank()) null else query.lowercase().trim().split(' ').let { q -> g.flatMap { it.list }.filter { e -> q.all { w -> e.words.split(' ').any { it.startsWith(w) } } }.sortedBy { !it.words.startsWith(q[0]) } } }
+            LazyVerticalGrid(GridCells.Fixed(8), Modifier.fillMaxWidth().weight(1f), state, contentPadding = PaddingValues(horizontal = 6.dp)) {
+                @Composable fun cell(e: Emoji) = Box(Modifier.aspectRatio(1f).semantics { contentDescription = e.words.take(40).ifEmpty { e.text } }.combinedClickable(onLongClick = { if (e.skins.isNotEmpty()) tones = e }, onClick = { choose(e.text) }), Alignment.Center) {
+                    Text(e.text, fontSize = 29.sp)
+                    val mark = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .6f)
+                    if (e.skins.isNotEmpty()) Canvas(Modifier.align(Alignment.BottomEnd).padding(3.dp).size(5.dp)) { drawPath(Path().apply { moveTo(size.width, 0f); lineTo(size.width, size.height); lineTo(0f, size.height); close() }, mark) }
+                }
+                fun title(t: String) = item(span = { GridItemSpan(maxLineSpan) }, contentType = "t") { Text(t, Modifier.padding(start = 8.dp, top = 12.dp, bottom = 4.dp), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                if (found != null) { if (found.isEmpty()) title("Nothing found") else items(found, contentType = { "e" }) { cell(it) } }
+                else for (s in sections) { title(s.name); items(s.list, contentType = { "e" }) { cell(it) } }
+            }
+            if (found == null && !searching) {
+                val now by remember(starts) { derivedStateOf { starts.indexOfLast { it <= state.firstVisibleItemIndex }.coerceIn(0, sections.size - 1) } }
+                Row(Modifier.fillMaxWidth().height(46.dp).padding(horizontal = 4.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                    sections.forEachIndexed { i, s ->
+                        val on = i == now
+                        Box(Modifier.size(38.dp).clip(CircleShape).background(if (on) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent).clickable { scope.launch { state.scrollToItem(starts[i]) } }, Alignment.Center) { Icon(ICONS[s.name] ?: MIcons.Emoji, s.name, Modifier.size(22.dp), tint = if (on) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant) }
+                    }
+                }
+            }
         }
     }
     tones?.let { e -> Popup(Alignment.Center, onDismissRequest = { tones = null }) { Surface(shape = MaterialTheme.shapes.large, shadowElevation = 8.dp) { Row(Modifier.padding(8.dp)) { (listOf(e.text) + e.skins).forEach { s -> TextButton({ tones = null; choose(s) }, contentPadding = PaddingValues(4.dp), modifier = Modifier.width(48.dp)) { Text(s, fontSize = 26.sp) } } } } } }
+}
+private val ICONS = mapOf("Recent" to MIcons.Clock, "Smileys" to MIcons.Emoji, "People" to Icons.Filled.Person, "Animals" to MIcons.Paw, "Food" to MIcons.Cup, "Travel" to MIcons.Car, "Activities" to MIcons.Trophy, "Objects" to MIcons.Bulb, "Symbols" to Icons.Filled.Favorite, "Flags" to MIcons.Flag)
+
+/** The text without its last whole character; an emoji of several parts counts as one. */
+internal fun eraseBefore(t: TextFieldValue): TextFieldValue {
+    val s = t.selection; if (!s.collapsed) return TextFieldValue(t.text.removeRange(s.min, s.max), TextRange(s.min)); if (s.min == 0) return t
+    val from = android.icu.text.BreakIterator.getCharacterInstance().run { setText(t.text); preceding(s.min) }
+    return TextFieldValue(t.text.removeRange(from, s.min), TextRange(from))
 }

@@ -73,6 +73,7 @@ internal fun explain(e: Exception) = when {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun Home(rt: ChatRuntime, openPage: String?, theme: ThemeChoice, setTheme: (ThemeChoice) -> Unit, open: (String) -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current; var askBackground by remember { mutableStateOf(rt.stayConnected && !rt.batteryAsked && !rt.batteryAllowed) }
     var tab by rememberSaveable { mutableIntStateOf(0) }; var archived by rememberSaveable { mutableStateOf(false) }; var query by rememberSaveable { mutableStateOf<String?>(null) }; var new by rememberSaveable { mutableStateOf(false) }; var page by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(openPage) { if (openPage != null) page = openPage }; val asked by rt.asked.collectAsStateWithLifecycle(); val typing by rt.typing.collectAsStateWithLifecycle()
     if (new) { NewChatScreen(rt, { new = false }) { new = false; open(it) }; return }
@@ -98,6 +99,14 @@ private fun Home(rt: ChatRuntime, openPage: String?, theme: ThemeChoice, setThem
             else {
                 val all = chats; val q = query.orEmpty(); val shown = all.orEmpty().filter { q.isBlank() || it.name.contains(q, true) }
                 LazyColumn(Modifier.fillMaxSize()) {
+                    if (!archived && q.isBlank() && askBackground) item("battery") {
+                        Surface(Modifier.fillMaxWidth().padding(12.dp), shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.secondaryContainer) {
+                            Column(Modifier.padding(16.dp, 12.dp, 8.dp, 4.dp)) {
+                                Text("Get messages at once, also when the app is closed", fontWeight = FontWeight.SemiBold); Text("Allow MEHAR CHAT to work in the background.", style = MaterialTheme.typography.bodyMedium)
+                                Row(Modifier.align(Alignment.End)) { TextButton({ askBackground = false; rt.batteryAsked = true }) { Text("Not now") }; TextButton({ askBackground = false; rt.batteryAsked = true; askBattery(context, rt) }) { Text("Allow") } }
+                            }
+                        }
+                    }
                     if (!archived && q.isBlank()) item("archive") { ListItem({ Text("Archived", color = MaterialTheme.colorScheme.primary) }, Modifier.clickable { archived = true }) }
                     items(shown, { it.id }, { "chat" }) { c -> ChatItem(c, rt, typingNow(typing[c.id]), open) }
                     if (hits.isNotEmpty()) item("h") { Text("Messages", Modifier.padding(16.dp, 12.dp), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary) }

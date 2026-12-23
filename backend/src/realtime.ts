@@ -48,7 +48,11 @@ export class Realtime {
     }
   }
 
-  isOnline(userId: string) { return this.io.sockets.adapter.rooms.has(`user:${userId}`); }
+  /** Online = the app is on somebody's screen. A phone that only stays connected to receive messages does not count. */
+  isOnline(userId: string) {
+    for (const id of this.io.sockets.adapter.rooms.get(`user:${userId}`) ?? []) if (this.io.sockets.sockets.get(id)?.data.front) return true;
+    return false;
+  }
 
   /** People allowed to see this user's presence: chat partners only, no blocks, and both sides must share. */
   private audience(userId: string, field: 'online_visible' | 'last_seen_visible') {
@@ -78,6 +82,7 @@ export class Realtime {
   private connected(s: Socket) {
     const p = s.data.p as Principal;
     const wasOnline = this.isOnline(p.userId);
+    s.data.front = s.handshake.auth?.front !== false && s.handshake.auth?.front !== 'false';
     s.join([`user:${p.userId}`, `device:${p.deviceId}`, `session:${p.sessionId}`]);
     let expiry: NodeJS.Timeout;
     const arm = (until: Date) => {
@@ -88,8 +93,15 @@ export class Realtime {
     const guard = (work: () => Promise<unknown>) => work().catch((e) => log('error', 'presence_failed', { reason: (e as Error).name }));
     guard(async () => {
       await this.db.rows('UPDATE devices SET last_active_at = now() WHERE id = $1', [p.deviceId]);
-      if (!wasOnline) await this.broadcastPresence(p.userId, true);
+      if (!wasOnline && this.isOnline(p.userId)) await this.broadcastPresence(p.userId, true);
     });
+    const left = () => {
+      if (this.closed || this.isOnline(p.userId)) return;
+      void guard(async () => {
+        await this.db.rows(`UPDATE users SET last_seen_at = now() WHERE id = $1 AND status = 'active'`, [p.userId]);
+        if (!this.isOnline(p.userId)) await this.broadcastPresence(p.userId, false);
+      });
+    };
     s.emit('ready', { userId: p.userId, deviceId: p.deviceId });
 
     const on = <T>(event: string, schema: z.ZodType<T>, perMin: number, fn: (d: T) => Promise<object | void>) =>
@@ -118,6 +130,11 @@ export class Realtime {
       s.emit('message_ack', r);
       return r;
     });
+    on('front', z.object({ on: z.boolean() }), 120, async (d) => {
+      if (s.data.front === d.on) return;
+      const was = this.isOnline(p.userId); s.data.front = d.on;
+      if (!d.on) left(); else if (!was) await this.broadcastPresence(p.userId, true);
+    });
     on('message_delivered', idsSchema, 600, (d) => this.messages.delivered(p, d.messageIds));
     on('message_read', readSchema, 600, (d) => this.messages.read(p, d.conversationId, d.upToSeq));
     on('presence', z.object({ userId: z.uuid() }), 120, async (d) => ({ presence: await this.presenceOf(p.userId, d.userId) }));
@@ -125,17 +142,13 @@ export class Realtime {
       on(event, z.object({ conversationId: z.uuid(), what: z.enum(['text', 'audio']).default('text') }), 120, async (d) => {
         const c = await this.messages.conversation(this.db, d.conversationId, p.userId);
         // Shown only to someone who may also see "online"; that rule includes blocking.
-        if ((await this.audience(p.userId, 'online_visible')).some((r) => r.id === c.peerId))
+        if ((await this.db.one('SELECT typing_visible AS ok FROM user_settings WHERE user_id = $1', [p.userId]))?.ok && (await this.audience(p.userId, 'online_visible')).some((r) => r.id === c.peerId))
           this.io.to(`user:${c.peerId}`).emit(event, { conversationId: c.id, userId: p.userId, what: d.what });
       });
 
     s.on('disconnect', () => {
       clearTimeout(expiry);
-      if (this.closed || this.isOnline(p.userId)) return;
-      void guard(async () => {
-        await this.db.rows(`UPDATE users SET last_seen_at = now() WHERE id = $1 AND status = 'active'`, [p.userId]);
-        if (!this.isOnline(p.userId)) await this.broadcastPresence(p.userId, false);
-      });
+      if (s.data.front) left(); // a silent connection that ends changes nothing for others
     });
   }
 
