@@ -5,6 +5,7 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.app.KeyguardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -12,6 +13,8 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.Person
+import androidx.core.graphics.drawable.IconCompat
+import android.graphics.*
 import androidx.core.content.ContextCompat
 import androidx.work.*
 import com.google.firebase.FirebaseApp
@@ -76,20 +79,25 @@ class Notifications(private val c: Context) {
             NotificationChannel(SYNC, "Checking for messages", NotificationManager.IMPORTANCE_MIN),
             NotificationChannel(STAY, "Background connection", NotificationManager.IMPORTANCE_MIN).apply { setShowBadge(false) }))
     }
-    fun message(chat: Chat, m: Message) {
-        if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(c, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
+    /**
+     * One notification per chat, always written anew from the unread messages [lines] (oldest first), so that text hidden later does not stay behind.
+     * [again] = only the look changes: no sound.
+     */
+    fun chat(chat: Chat, lines: List<Message>, face: Bitmap, again: Boolean = false, locked: Boolean = c.getSystemService(KeyguardManager::class.java).isKeyguardLocked) {
+        if (lines.isEmpty() || Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(c, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
         val open = c.packageManager.getLaunchIntentForPackage(c.packageName)?.putExtra(EXTRA_CHAT, chat.id)?.setAction("chat:${chat.id}") ?: return
         val tap = PendingIntent.getActivity(c, chat.id.hashCode(), open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        val nm = NotificationManagerCompat.from(c)
-        // One notification per chat; earlier unread lines are kept.
-        val old = nm.activeNotifications.firstOrNull { it.tag == chat.id }?.notification?.let { NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(it) }
-        val style = (old ?: NotificationCompat.MessagingStyle(Person.Builder().setName("You").build()))
-            .addMessage(if (showPreview) preview(m) else "New message", m.at, Person.Builder().setName(chat.name).setKey(chat.peerId).build())
+        val who = Person.Builder().setName(chat.name).setKey(chat.peerId).setIcon(IconCompat.createWithBitmap(face)).build()
+        val style = NotificationCompat.MessagingStyle(Person.Builder().setName("You").build()); val count = maxOf(chat.unread, lines.size)
+        if (showPreview && (showOnLockScreen || !locked)) lines.forEach { style.addMessage(preview(it), it.at, who) }
+        else style.addMessage(if (count > 1) "$count new messages" else "New message", lines.last().at, who)
         val hidden = base(MESSAGES).setContentTitle("MEHAR CHAT").setContentText("New message").build()
-        nm.notify(chat.id, 2, base(MESSAGES).setStyle(style).setContentIntent(tap).setAutoCancel(true).setWhen(m.at).setShowWhen(true).setNumber(chat.unread)
-            .setCategory(NotificationCompat.CATEGORY_MESSAGE).setPriority(NotificationCompat.PRIORITY_HIGH).setPublicVersion(hidden)
+        NotificationManagerCompat.from(c).notify(chat.id, 2, base(MESSAGES).setStyle(style).setLargeIcon(face).setContentIntent(tap).setAutoCancel(true).setWhen(lines.last().at).setShowWhen(true).setNumber(count)
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE).setPriority(NotificationCompat.PRIORITY_HIGH).setPublicVersion(hidden).setOnlyAlertOnce(again).setSilent(again)
             .setVisibility(if (showOnLockScreen) NotificationCompat.VISIBILITY_PUBLIC else NotificationCompat.VISIBILITY_PRIVATE).build())
     }
+    /** Chats that have a notification now. */
+    fun shown(): List<String> = NotificationManagerCompat.from(c).activeNotifications.filter { it.id == 2 }.mapNotNull { it.tag }
     fun codeRequest() {
         if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(c, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
         val open = c.packageManager.getLaunchIntentForPackage(c.packageName)?.putExtra(EXTRA_PAGE, "people")?.setAction("people") ?: return
@@ -102,6 +110,24 @@ class Notifications(private val c: Context) {
     fun clearAll() = NotificationManagerCompat.from(c).cancelAll()
     private fun base(channel: String) = NotificationCompat.Builder(c, channel).setSmallIcon(R.drawable.ic_mehar_notify).setColor(0xFF0B7A5B.toInt())
     companion object { const val EXTRA_CHAT = "mehar.chatId"; internal const val STAY = "stay"; const val EXTRA_PAGE = "mehar.page"; private const val MESSAGES = "messages"; private const val SYNC = "sync" }
+}
+
+/** Colours behind a first letter, the same everywhere. */
+val PERSON_COLOURS = listOf(0xFF0B7A5B, 0xFF1565C0, 0xFF8E24AA, 0xFFC2410C, 0xFF00838F, 0xFFAD1457)
+/** A round picture for the notification: the photo, or the first letter as in the app. */
+internal fun roundFace(photo: java.io.File?, name: String, id: String, px: Int = 192): Bitmap {
+    val out = Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888); val canvas = Canvas(out); val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG); val r = px / 2f
+    val b = photo?.let { BitmapFactory.decodeFile(it.path) }
+    if (b != null) {
+        val k = px.toFloat() / minOf(b.width, b.height)
+        paint.shader = BitmapShader(b, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply { setLocalMatrix(Matrix().apply { setScale(k, k); postTranslate((px - b.width * k) / 2, (px - b.height * k) / 2) }) }
+        canvas.drawCircle(r, r, r, paint)
+    } else {
+        paint.color = PERSON_COLOURS[Math.floorMod(id.hashCode(), PERSON_COLOURS.size)].toInt(); canvas.drawCircle(r, r, r, paint)
+        paint.color = android.graphics.Color.WHITE; paint.textSize = px * .46f; paint.textAlign = Paint.Align.CENTER; paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        canvas.drawText(name.trim().take(1).uppercase(), r, r - (paint.ascent() + paint.descent()) / 2, paint)
+    }
+    return out
 }
 
 /** Keeps the connection open while the app is closed, so that messages arrive at once and the sender gets two ticks. */

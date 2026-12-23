@@ -168,8 +168,8 @@ private fun NotificationsPage(rt: ChatRuntime, back: () -> Unit) {
     var lock by remember { mutableStateOf(rt.notifications.showOnLockScreen) }; var show by remember { mutableStateOf(rt.notifications.showPreview) }
     SubPage("Notifications", back) { pad ->
         Column(Modifier.padding(pad)) {
-            ListItem({ Text("Message text in notifications") }, trailingContent = { Switch(show, { show = it; rt.notifications.showPreview = it }) })
-            ListItem({ Text("Show messages on lock screen") }, trailingContent = { Switch(lock, { lock = it; rt.notifications.showOnLockScreen = it }) })
+            ListItem({ Text("Message text in notifications") }, supportingContent = { Text(if (show) "Name, photo and text are shown." else "Only the name and \"New message\" are shown.") }, trailingContent = { Switch(show, { show = it; rt.notifications.showPreview = it; rt.redrawNotifications() }) })
+            if (show) ListItem({ Text("Show messages on lock screen") }, supportingContent = { Text(if (lock) "The text can be read while the phone is locked." else "While the phone is locked: only the name and \"New message\".") }, trailingContent = { Switch(lock, { lock = it; rt.notifications.showOnLockScreen = it; rt.redrawNotifications() }) })
             HorizontalDivider(Modifier.padding(vertical = 8.dp)); Heading("When the app is closed")
             var stay by remember { mutableStateOf(rt.stayConnected) }; var battery by remember { mutableStateOf(rt.batteryAllowed) }; val context = LocalContext.current
             androidx.lifecycle.compose.LifecycleResumeEffect(Unit) { battery = rt.batteryAllowed; onPauseOrDispose { } }

@@ -185,5 +185,5 @@ internal fun ContactSheet(rt: ChatRuntime, c: Chat, p: Profile?, close: () -> Un
         }
     }
     if (sure) AlertDialog({ sure = false }, { TextButton({ sure = false; scope.launch { problem = attempt { rt.block(c.peerId, true) }; if (problem == null) close() } }) { Text("Block") } }, dismissButton = { TextButton({ sure = false }) { Text("Cancel") } },
-        title = { Text("Block ${c.name}?") }, text = { Text("You will not get each other's messages, and they will not see your photo, about, online or last seen.") })
+        title = { Text("Block ${c.name}?") }, text = { Text("You will not get each other's messages. They are not told: their messages stay at one tick and never reach you. They also do not see your photo, about, online or last seen.") })
 }

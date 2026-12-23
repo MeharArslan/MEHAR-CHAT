@@ -71,7 +71,9 @@ export class Messages {
         if (old.sender_id !== p.userId || old.conversation_id !== conv.id) throw new ApiError(409, 'id_conflict');
         return { id: m.id, seq: old.seq as number, createdAt: old.created_at as Date, duplicate: true };
       }
-      const ok = await t.one(`SELECT 1 FROM users u WHERE u.id = $1 AND u.status = 'active' AND ${NOT_BLOCKED('$1', '$2')}`, [conv.peerId, p.userId]);
+      const ok = await t.one(
+        `SELECT EXISTS (SELECT 1 FROM blocked_users b WHERE b.blocker_id = $1 AND b.blocked_id = $2) AS withheld FROM users u WHERE u.id = $1 AND u.status = 'active'
+           AND NOT EXISTS (SELECT 1 FROM blocked_users b WHERE b.blocker_id = $2 AND b.blocked_id = $1)`, [conv.peerId, p.userId]);
       if (!ok) throw new ApiError(403, 'recipient_unavailable');
 
       if (m.targetId) {
@@ -93,9 +95,11 @@ export class Messages {
 
       const { last_seq: seq } = await t.one('UPDATE conversations SET last_seq = last_seq + 1 WHERE id = $1 RETURNING last_seq', [conv.id]);
       const row = await t.one(
-        `INSERT INTO messages (id, conversation_id, sender_id, sender_device, seq, kind, target_id) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING created_at`,
-        [m.id, conv.id, p.userId, p.deviceId, seq, m.kind, m.targetId ?? null]);
-      for (const e of m.envelopes)
+        `INSERT INTO messages (id, conversation_id, sender_id, sender_device, seq, kind, target_id, withheld) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING created_at`,
+        [m.id, conv.id, p.userId, p.deviceId, seq, m.kind, m.targetId ?? null, ok.withheld]);
+      // Blocked: the writer sees one tick and is not told. Nothing is kept for the person who blocked.
+      const peers = new Set(devices.filter((d) => d.user_id === conv.peerId).map((d) => d.id as string));
+      for (const e of m.envelopes) if (!ok.withheld || !peers.has(e.deviceId))
         await t.rows('INSERT INTO message_envelopes (message_id, device_id, type, ciphertext) VALUES ($1,$2,$3,$4)', [m.id, e.deviceId, e.type, e.ciphertext]);
       const files = [...new Set(m.attachmentIds)];
       if (files.length) {
@@ -107,14 +111,14 @@ export class Messages {
              WHERE ma.attachment_id = a.id AND x.deleted_at IS NULL AND $3 IN (c.user_a, c.user_b))) RETURNING 1`, [m.id, files, p.userId]);
         if (n.length !== files.length) throw new ApiError(404, 'attachment_not_found');
       }
-      if (m.kind === 'reaction')
+      if (m.kind === 'reaction' && !ok.withheld)
         await t.rows(`INSERT INTO message_reactions (message_id, user_id, reaction_message_id) VALUES ($1,$2,$3)
                       ON CONFLICT (message_id, user_id) DO UPDATE SET reaction_message_id = EXCLUDED.reaction_message_id`, [m.targetId, p.userId, m.id]);
 
-      if (m.kind === 'message') await t.rows('UPDATE conversation_members SET hidden = false WHERE conversation_id = $1 AND hidden', [conv.id]);
+      if (m.kind === 'message') await t.rows('UPDATE conversation_members SET hidden = false WHERE conversation_id = $1 AND hidden AND (user_id = $2 OR NOT $3)', [conv.id, p.userId, ok.withheld]);
 
       const live = await t.rows(`${envelopeSql} WHERE e.message_id = $1`, [m.id]);
-      const peerDevices = devices.filter((d) => d.user_id === conv.peerId).map((d) => d.id as string);
+      const peerDevices = ok.withheld ? [] : [...peers];
       t.after.push(() => {
         for (const e of live) this.db.emit({ room: `device:${e.deviceId}`, event: 'receive_message', data: clean(e) });
         this.onStored(peerDevices, m.id, m.kind);
@@ -150,17 +154,33 @@ export class Messages {
       if (!s.on) return; // privacy: nothing is recorded or sent
       const n = await t.rows(
         `INSERT INTO message_receipts AS r (message_id, user_id, read_at)
-         SELECT id, $2, now() FROM messages WHERE conversation_id = $1 AND seq > $4 AND seq <= $3 AND sender_id <> $2 AND kind = 'message' AND deleted_at IS NULL
+         SELECT id, $2, now() FROM messages WHERE conversation_id = $1 AND seq > $4 AND seq <= $3 AND sender_id <> $2 AND kind = 'message' AND deleted_at IS NULL AND NOT withheld
          ON CONFLICT (message_id, user_id) DO UPDATE SET read_at = now() WHERE r.read_at IS NULL
          RETURNING message_id, read_at`, [conv.id, p.userId, upTo, before.last_read_seq]);
       if (n.length) t.addEvent(conv.peerId, 'message_read', { conversationId: conv.id, messageIds: n.map((x) => x.message_id), at: n[0].read_at });
     });
   }
 
+  /** Voice messages that this person has listened to. Follows the read-receipt switch of both. */
+  async played(p: Principal, ids: string[]) {
+    await this.db.tx(async (t) => {
+      const n = await t.rows(
+        `INSERT INTO message_receipts AS r (message_id, user_id, read_at, played_at)
+         SELECT m.id, $1, now(), now() FROM messages m JOIN conversations c ON c.id = m.conversation_id
+         WHERE m.id = ANY($2::uuid[]) AND $1 IN (c.user_a, c.user_b) AND m.sender_id <> $1 AND m.kind = 'message' AND m.deleted_at IS NULL AND NOT m.withheld
+           AND (SELECT bool_and(read_receipts) FROM user_settings WHERE user_id IN (c.user_a, c.user_b))
+         ON CONFLICT (message_id, user_id) DO UPDATE SET played_at = now(), read_at = coalesce(r.read_at, now()) WHERE r.played_at IS NULL
+         RETURNING message_id, played_at`, [p.userId, ids]);
+      if (!n.length) return;
+      const by = await t.rows('SELECT conversation_id, sender_id, array_agg(id) AS ids FROM messages WHERE id = ANY($1::uuid[]) GROUP BY 1, 2', [n.map((x) => x.message_id)]);
+      for (const g of by) t.addEvent(g.sender_id, 'message_played', { conversationId: g.conversation_id, messageIds: g.ids, at: n[0].played_at });
+    });
+  }
+
   async deleteForEveryone(p: Principal, id: string) {
     await this.db.tx(async (t) => {
       const m = await t.one(
-        `SELECT conversation_id, deleted_at, created_at > now() - $3 * interval '1 hour' AS ok FROM messages WHERE id = $1 AND sender_id = $2 AND kind = 'message' FOR UPDATE`,
+        `SELECT conversation_id, deleted_at, withheld, created_at > now() - $3 * interval '1 hour' AS ok FROM messages WHERE id = $1 AND sender_id = $2 AND kind = 'message' FOR UPDATE`,
         [id, p.userId, this.cfg.DELETE_WINDOW_HOURS]);
       if (!m) throw new ApiError(404, 'message_not_found');
       if (m.deleted_at) return;
@@ -169,7 +189,7 @@ export class Messages {
       await t.rows('UPDATE messages SET deleted_at = now() WHERE id = $1 OR target_id = $1', [id]);
       await t.rows('DELETE FROM message_envelopes WHERE message_id IN (SELECT id FROM messages WHERE id = $1 OR target_id = $1)', [id]);
       await t.rows('DELETE FROM message_attachments WHERE message_id IN (SELECT id FROM messages WHERE id = $1 OR target_id = $1)', [id]);
-      for (const u of [p.userId, conv.peerId]) t.addEvent(u, 'message_deleted', { conversationId: conv.id, messageId: id });
+      for (const u of m.withheld ? [p.userId] : [p.userId, conv.peerId]) t.addEvent(u, 'message_deleted', { conversationId: conv.id, messageId: id });
     });
   }
 
@@ -181,7 +201,7 @@ export class Messages {
          EXISTS (SELECT 1 FROM blocked_users b WHERE b.blocker_id = $1 AND b.blocked_id = u.id) AS blocked,
          (SELECT max(m.created_at) FROM messages m WHERE m.conversation_id = c.id AND m.seq = c.last_seq) AS "lastMessageAt",
          (SELECT count(*)::int FROM messages m WHERE m.conversation_id = c.id AND m.seq > greatest(me.last_read_seq, me.cleared_seq)
-            AND m.sender_id <> $1 AND m.kind = 'message' AND m.deleted_at IS NULL) AS unread
+            AND m.sender_id <> $1 AND m.kind = 'message' AND m.deleted_at IS NULL AND NOT m.withheld) AS unread
        FROM conversation_members me JOIN conversations c ON c.id = me.conversation_id
        JOIN users u ON u.id = CASE WHEN c.user_a = $1 THEN c.user_b ELSE c.user_a END LEFT JOIN user_settings s ON s.user_id = u.id
        WHERE me.user_id = $1 ORDER BY me.pinned_at DESC NULLS LAST, "lastMessageAt" DESC NULLS LAST`, [p.userId]);
@@ -190,7 +210,7 @@ export class Messages {
   /** When my message arrived and was read. Read times exist only while both people allow read receipts. */
   async info(p: Principal, id: string) {
     const r = await this.db.one(
-      `SELECT m.created_at AS "sentAt", r.delivered_at AS "deliveredAt", r.read_at AS "readAt" FROM messages m LEFT JOIN message_receipts r ON r.message_id = m.id
+      `SELECT m.created_at AS "sentAt", r.delivered_at AS "deliveredAt", r.read_at AS "readAt", r.played_at AS "playedAt" FROM messages m LEFT JOIN message_receipts r ON r.message_id = m.id
        WHERE m.id = $1 AND m.sender_id = $2 AND m.kind = 'message'`, [id, p.userId]);
     if (!r) throw new ApiError(404, 'message_not_found');
     return r;
@@ -201,9 +221,9 @@ export class Messages {
     await this.conversation(this.db, conversationId, p.userId);
     return this.db.rows(
       `SELECT m.id, m.seq, m.sender_id AS "senderId", m.kind, m.target_id AS "targetId", m.created_at AS "createdAt", m.deleted_at AS "deletedAt",
-         r.delivered_at AS "deliveredAt", r.read_at AS "readAt"
+         r.delivered_at AS "deliveredAt", r.read_at AS "readAt", r.played_at AS "playedAt"
        FROM messages m LEFT JOIN message_receipts r ON r.message_id = m.id
-       WHERE m.conversation_id = $1 AND m.seq < $2 AND m.seq > (SELECT cleared_seq FROM conversation_members WHERE conversation_id = $1 AND user_id = $3)
+       WHERE m.conversation_id = $1 AND m.seq < $2 AND (m.sender_id = $3 OR NOT m.withheld) AND m.seq > (SELECT cleared_seq FROM conversation_members WHERE conversation_id = $1 AND user_id = $3)
        ORDER BY m.seq DESC LIMIT $4`, [conversationId, beforeSeq, p.userId, limit]);
   }
 

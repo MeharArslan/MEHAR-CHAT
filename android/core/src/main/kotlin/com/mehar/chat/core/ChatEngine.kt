@@ -282,6 +282,7 @@ class ChatEngine(
                         val to = if (e.type == "message_read") MessageState.READ else MessageState.DELIVERED
                         (p["messageIds"] as? JsonArray).orEmpty().forEach { x -> store.message(x.jsonPrimitive.content)?.let { m -> advance(m, to) } }
                     }
+                    "message_played" -> (p["messageIds"] as? JsonArray).orEmpty().forEach { x -> store.message(x.jsonPrimitive.content)?.let { m -> if (m.mine) heard(m) } }
                     "message_deleted" -> p.str("messageId")?.let { wipe(it) }
                     "devices_changed" -> p.str("userId")?.let { store.markDevicesStale(it) }
                     "conversation_update" -> store.chat(chatId!!)?.let { c ->
@@ -375,6 +376,19 @@ class ChatEngine(
             state.withLock { store.chat(c.id)?.let { store.saveChat(it.copy(readSent = maxOf(it.readSent, c.lastReadSeq), markedUnread = false)) } }
         }
     }
+    /** I started to listen to a voice message. Saved first, reported now or when there is internet again. */
+    suspend fun markPlayed(messageId: String) {
+        val new = state.withLock {
+            val m = store.message(messageId) ?: return
+            if (m.mine || m.played || m.deleted) return@withLock false
+            store.atomically { store.saveMessage(m.copy(played = true)); store.addPlayed(m.id) }; true
+        }
+        if (new) sendPlayed()
+    }
+    suspend fun sendPlayed() {
+        val ids = store.playedWaiting(); if (ids.isEmpty()) return
+        api.played(ids); store.removePlayed(ids)
+    }
     /** The chat on the screen; opening it removes the "unread" mark. */
     @Volatile var reading: String? = null
 
@@ -423,7 +437,7 @@ class ChatEngine(
         for (c in store.chats()) for (r in api.receipts(c.id, Long.MAX_VALUE shr 11)) state.withLock {
             store.atomically {
                 if (r.deleted) wipe(r.id)
-                else store.message(r.id)?.let { m -> if (m.mine) advance(m, if (r.read) MessageState.READ else if (r.delivered) MessageState.DELIVERED else MessageState.SENT) }
+                else store.message(r.id)?.let { m -> if (m.mine) if (r.played) heard(m) else advance(m, if (r.read) MessageState.READ else if (r.delivered) MessageState.DELIVERED else MessageState.SENT) }
             }
         }
         for (u in store.chats().map { it.peerId } + me) state.withLock { store.markDevicesStale(u) }
@@ -443,6 +457,10 @@ class ChatEngine(
 
     // ---------- helpers, always called inside the lock ----------
 
+    private suspend fun heard(m: Message) {
+        val n = m.copy(played = true, state = m.state.advance(MessageState.READ))
+        if (n != m) { store.saveMessage(n); refreshPreview(n) }
+    }
     private suspend fun advance(m: Message, to: MessageState) {
         val n = m.copy(state = m.state.advance(to))
         if (n.state != m.state) { store.saveMessage(n); refreshPreview(n) }

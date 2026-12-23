@@ -47,3 +47,6 @@ On the phone, private keys, sessions and login tokens are encrypted with a key h
 - **Map.** Choosing a place loads pictures from openstreetmap.org, which then sees the phone's address and the area looked at. The receiver loads nothing.
 - **Notifications.** A push holds no sender and no text. The phone fetches and decrypts the message, then builds the notification itself, so previews do not weaken the encryption; they can be switched off.
 - The message database on the phone is protected by Android's app isolation, not by an extra password.
+
+- **Blocking (0.5.2).** The server accepts messages of a blocked person, shows one tick and drops the encrypted copy for the person who blocked. The blocked person is not told. Such messages are never delivered later.
+- **Notifications (0.5.2).** With text switched off, only name and photo are given to Android. On a locked phone the text is hidden unless allowed. If Android has paused the app, a notification that already showed text may keep it when the phone is locked; the phone's own setting for sensitive notifications still applies.

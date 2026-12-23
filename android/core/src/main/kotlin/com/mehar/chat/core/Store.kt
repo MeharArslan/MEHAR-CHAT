@@ -46,6 +46,11 @@ interface Store {
     /** Removes the text of everything up to [upTo] and returns the newest message left, if any. */
     suspend fun clearMessages(chatId: String, upTo: Long): Message?
 
+    /** Voice messages listened to and not yet reported. */
+    suspend fun playedWaiting(): List<String>
+    suspend fun addPlayed(id: String)
+    suspend fun removePlayed(ids: List<String>)
+
     suspend fun outbox(): List<OutboxItem>
     suspend fun saveOutbox(item: OutboxItem)
     suspend fun removeOutbox(id: String)

@@ -49,6 +49,10 @@ class RoomStore(private val db: ChatDatabase, private val box: SecretBox, privat
         return messages.from(chatId, Long.MAX_VALUE, 1).firstOrNull()?.toCore()
     }
 
+    override suspend fun playedWaiting() = state.played()
+    override suspend fun addPlayed(id: String) = state.addPlayed(PlayedRow(id))
+    override suspend fun removePlayed(ids: List<String>) = state.removePlayed(ids)
+
     override suspend fun outbox() = state.outbox().map { OutboxItem(it.id, it.chatId, it.kind, it.targetId, RowJson.content(it.content), it.createdAt, RowJson.envelopes(it.envelopes), it.undo) }
     override suspend fun saveOutbox(item: OutboxItem) = state.saveOutbox(OutboxRow(item.id, item.chatId, item.kind, item.targetId, RowJson.content(item.content), item.createdAt, RowJson.envelopes(item.envelopes), item.undo))
     override suspend fun removeOutbox(id: String) = state.removeOutbox(id)
@@ -67,5 +71,5 @@ private val STATES = MessageState.entries
 
 fun ChatRow.toCore() = Chat(id, peerId, name, lastText, lastAt, lastMine, lastState?.let { STATES[it] }, lastMessageId, unread, lastReadSeq, lastSeq, clearedSeq, pinnedAt, archived, mutedUntil, draft, securityNotice, hold, avatar, blocked, readSent, markedUnread, hidden)
 fun Chat.toRow() = ChatRow(id, peerId, name, lastText, lastAt, lastMine, lastState?.ordinal, lastMessageId, unread, lastReadSeq, lastSeq, clearedSeq, pinnedAt, archived, mutedUntil, draft, securityNotice, hold, avatar, blocked, readSent, markedUnread, hidden)
-fun MessageRow.toCore() = Message(id, chatId, senderId, mine, seq, sortKey, at, STATES[state], text, replyTo, RowJson.files(files), RowJson.reactions(reactions), edited, deleted, forwarded, unreadable, RowJson.place(place))
-fun Message.toRow(row: Long = 0) = MessageRow(row, id, chatId, senderId, mine, seq, sortKey, at, state.ordinal, text, replyTo, RowJson.files(files), RowJson.reactions(reactions), edited, deleted, forwarded, unreadable, RowJson.place(place))
+fun MessageRow.toCore() = Message(id, chatId, senderId, mine, seq, sortKey, at, STATES[state], text, replyTo, RowJson.files(files), RowJson.reactions(reactions), edited, deleted, forwarded, unreadable, RowJson.place(place), played)
+fun Message.toRow(row: Long = 0) = MessageRow(row, id, chatId, senderId, mine, seq, sortKey, at, state.ordinal, text, replyTo, RowJson.files(files), RowJson.reactions(reactions), edited, deleted, forwarded, unreadable, RowJson.place(place), played)

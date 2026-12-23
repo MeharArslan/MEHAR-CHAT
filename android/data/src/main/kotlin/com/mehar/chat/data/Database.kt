@@ -23,7 +23,10 @@ data class MessageRow(
     val id: String, val chatId: String, val senderId: String, val mine: Boolean, val seq: Long?, val sortKey: Long, val at: Long, val state: Int, val text: String, val replyTo: String?,
     val files: String, val reactions: String, val edited: Boolean, val deleted: Boolean, val forwarded: Boolean, val unreadable: Boolean,
     val place: String?,
+    @ColumnInfo(defaultValue = "0") val played: Boolean,
 )
+/** Voice messages listened to and not yet reported to the server. */
+@Entity(tableName = "played") data class PlayedRow(@PrimaryKey val id: String)
 
 @Fts4(contentEntity = MessageRow::class, tokenizer = FtsOptions.TOKENIZER_UNICODE61)
 @Entity(tableName = "messages_fts")
@@ -58,6 +61,7 @@ interface MessageDao {
     @Insert suspend fun insert(m: MessageRow)
     @Insert suspend fun insertAll(m: List<MessageRow>)
     @Update suspend fun update(m: MessageRow)
+    @Query("SELECT * FROM messages WHERE chatId = :chat AND NOT mine AND NOT deleted AND sortKey > :read AND sortKey < 1125899906842624 ORDER BY sortKey DESC LIMIT :n") suspend fun unread(chat: String, read: Long, n: Int): List<MessageRow>
     @Query("SELECT seq FROM messages WHERE chatId = :chat AND seq IS NOT NULL AND sortKey < 1125899906842624 ORDER BY sortKey DESC LIMIT 1") suspend fun newestSeq(chat: String): Long?
     @Query("SELECT COUNT(*) FROM messages WHERE chatId = :chat AND sortKey > :seq AND sortKey < 1125899906842624 AND NOT mine") suspend fun countAfter(chat: String, seq: Long): Int
     @Query("SELECT files FROM messages WHERE chatId = :chat AND files != '' AND seq <= :upTo") suspend fun filesUpTo(chat: String, upTo: Long): List<String>
@@ -87,6 +91,9 @@ interface StateDao {
     @Query("SELECT EXISTS(SELECT 1 FROM seen WHERE id = :id)") suspend fun seen(id: String): Boolean
     @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun markSeen(s: SeenRow)
     @Query("DELETE FROM seen WHERE at < :before") suspend fun forgetSeen(before: Long)
+    @Query("SELECT id FROM played LIMIT 200") suspend fun played(): List<String>
+    @Upsert suspend fun addPlayed(p: PlayedRow)
+    @Query("DELETE FROM played WHERE id IN (:ids)") suspend fun removePlayed(ids: List<String>)
     @Query("SELECT * FROM outbox ORDER BY createdAt") suspend fun outbox(): List<OutboxRow>
     @Upsert suspend fun saveOutbox(o: OutboxRow)
     @Query("DELETE FROM outbox WHERE id = :id") suspend fun removeOutbox(id: String)
@@ -104,8 +111,8 @@ interface StateDao {
 }
 
 @Database(
-    entities = [ChatRow::class, MessageRow::class, MessageFts::class, SeenRow::class, OutboxRow::class, DeviceRow::class, DeviceListRow::class, SecretRow::class, NumberRow::class, ContactRow::class],
-    version = 3, exportSchema = true,
+    entities = [ChatRow::class, MessageRow::class, MessageFts::class, SeenRow::class, OutboxRow::class, DeviceRow::class, DeviceListRow::class, SecretRow::class, NumberRow::class, ContactRow::class, PlayedRow::class],
+    version = 4, exportSchema = true,
 )
 abstract class ChatDatabase : RoomDatabase() {
     abstract fun chats(): ChatDao
@@ -113,6 +120,12 @@ abstract class ChatDatabase : RoomDatabase() {
     abstract fun state(): StateDao
     abstract fun contacts(): ContactDao
     companion object {
+        val FROM_3 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE messages ADD COLUMN played INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("CREATE TABLE IF NOT EXISTS `played` (`id` TEXT NOT NULL, PRIMARY KEY(`id`))")
+            }
+        }
         val FROM_2 = object : Migration(2, 3) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE chats ADD COLUMN readSent INTEGER NOT NULL DEFAULT 0")

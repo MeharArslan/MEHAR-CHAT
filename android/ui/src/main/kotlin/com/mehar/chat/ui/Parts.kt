@@ -31,7 +31,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 
-private val hues = listOf(0xFF0B7A5B, 0xFF1565C0, 0xFF8E24AA, 0xFFC2410C, 0xFF00838F, 0xFFAD1457).map { Color(it) }
+private val hues = com.mehar.chat.data.PERSON_COLOURS.map { Color(it) }
 
 @Composable
 fun Avatar(name: String, id: String, size: Dp = 48.dp, shape: androidx.compose.ui.graphics.Shape = CircleShape) = Box(Modifier.size(size).clip(CircleShape).background(hues[Math.floorMod(id.hashCode(), hues.size)]), Alignment.Center) {

@@ -35,7 +35,7 @@ class ChatRuntime private constructor(private val context: Context, val config: 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + guard)
     private val box = SecretBox(context)
     private val creds = SecureCredentials(context, box)
-    val db: ChatDatabase = Room.databaseBuilder(context, ChatDatabase::class.java, "mehar-chat.db").addMigrations(ChatDatabase.FROM_1, ChatDatabase.FROM_2).build()
+    val db: ChatDatabase = Room.databaseBuilder(context, ChatDatabase::class.java, "mehar-chat.db").addMigrations(ChatDatabase.FROM_1, ChatDatabase.FROM_2, ChatDatabase.FROM_3).build()
     private val http = OkHttpPort(config.serverUrl)
     val api = Api(http, creds)
     private val ui = context.getSharedPreferences("mehar_chat_media", Context.MODE_PRIVATE)
@@ -98,6 +98,10 @@ class ChatRuntime private constructor(private val context: Context, val config: 
             // Connected while the app is on the screen, and also while the background connection is switched on.
             combine(login, front, background) { l, f, b -> (l as? Login.In)?.takeIf { f || b } }.distinctUntilChanged().collectLatest { if (it != null) withContext(Dispatchers.Default) { live.run(::onLive) } }
         }
+        // Text shown while the phone was open is hidden again when it is locked, and comes back when it is opened.
+        androidx.core.content.ContextCompat.registerReceiver(context, object : android.content.BroadcastReceiver() {
+            override fun onReceive(c: Context, i: android.content.Intent) { if (notifications.showPreview && !notifications.showOnLockScreen) redrawNotifications(i.action == android.content.Intent.ACTION_SCREEN_OFF) }
+        }, android.content.IntentFilter(android.content.Intent.ACTION_SCREEN_OFF).apply { addAction(android.content.Intent.ACTION_USER_PRESENT) }, androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
         // Mobile data or Wi-Fi came back or changed: connect now instead of waiting for the next try.
         context.getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
             private var last: Network? = null; private var lost = false
@@ -107,10 +111,19 @@ class ChatRuntime private constructor(private val context: Context, val config: 
     }
 
     private fun setUser(c: Credentials?) {
-        engine = c?.let { ChatEngine(it.userId, api, store, config.crypto, uploader = media, onNotice = { notifications.codeRequest(); _asked.update { n -> n + 1 } }) { chat, m -> if (openChatId != chat.id && (chat.mutedUntil ?: 0) < System.currentTimeMillis()) notifications.message(named(chat), m) } }
+        engine = c?.let { ChatEngine(it.userId, api, store, config.crypto, uploader = media, onNotice = { notifications.codeRequest(); _asked.update { n -> n + 1 } }) { chat, m -> if (openChatId != chat.id && (chat.mutedUntil ?: 0) < System.currentTimeMillis()) notifyAbout(chat) } }
         if (c == null || c.accessToken.isEmpty()) _me.value = null
         _user.value = when { c == null -> Login.Out; c.accessToken.isEmpty() -> Login.NeedsPin(c.phone); else -> Login.In(c.userId) }
     }
+    /** [again]: the same messages, only shown differently (lock screen, switches in Settings). */
+    private suspend fun notifyAbout(chat: Chat, again: Boolean = false, locked: Boolean? = null) {
+        val lines = db.messages().unread(chat.id, chat.lastReadSeq, 6).map { it.toCore() }.reversed()
+        if (lines.isEmpty()) return notifications.clear(chat.id)
+        val c = named(chat); val face = roundFace(chat.avatar?.let { a -> withTimeoutOrNull(4_000) { photo(chat.peerId, a) } }, c.name, c.peerId)
+        if (locked == null) notifications.chat(c, lines, face, again) else notifications.chat(c, lines, face, again, locked)
+    }
+    fun redrawNotifications(locked: Boolean? = null) { scope.launch { for (id in notifications.shown()) db.chats().get(id)?.toCore()?.let { notifyAbout(it, true, locked) } } }
+    suspend fun markPlayed(messageId: String) { try { awaitEngine()?.markPlayed(messageId) } catch (_: IOException) {} catch (_: ApiException) {} catch (_: SignedOut) {} }
     suspend fun awaitEngine(): ChatEngine? { login.first { it != Login.Loading }; return engine.takeIf { login.value is Login.In } }
 
     // ---------- account ----------
@@ -270,7 +283,7 @@ class ChatRuntime private constructor(private val context: Context, val config: 
     /** One full round: receive, send, look after keys. Used by the worker and after a push. */
     suspend fun round(): FlushResult {
         val e = awaitEngine() ?: return FlushResult.NeedsLogin
-        return try { e.sync(); e.sendReads(); val r = sendAll(); lookAfterKeys(e); uploadPushToken(); r }
+        return try { e.sync(); e.sendReads(); e.sendPlayed(); val r = sendAll(); lookAfterKeys(e); uploadPushToken(); r }
         catch (_: SignedOut) { lock(); FlushResult.NeedsLogin }
         catch (_: IOException) { FlushResult.RetryIn(0) }
         catch (x: ApiException) { FlushResult.RetryIn(x.retryAfterMs ?: 0) }

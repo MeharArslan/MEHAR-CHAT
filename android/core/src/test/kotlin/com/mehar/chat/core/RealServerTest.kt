@@ -170,12 +170,20 @@ open class RealServerTest {
         kotlinx.coroutines.coroutineScope { listOf(async(kotlinx.coroutines.Dispatchers.IO) { a.ok() }, async(kotlinx.coroutines.Dispatchers.IO) { b.ok() }, async(kotlinx.coroutines.Dispatchers.IO) { a.engine.sync() }).awaitAll() }
         a.engine.sync(); b.engine.sync(); assertEquals(20, a.texts(c).size); assertEquals(a.store.list(c).map { it.id }, b.store.list(c).map { it.id }); assertTrue((a.store.list(c) + b.store.list(c)).none { it.unreadable })
     }
-    @Test fun blockedMessageFailsAndCanBeRetried() = real {
-        val a = person(); val b = person(); val c = a.chatWith(b); a.engine.compose(c, "1"); a.ok()
+    @Test fun blockedPersonSeesOneTickAndNothingArrives() = real {
+        val a = person(); val b = person(); val c = a.chatWith(b); b.engine.refreshChats(); a.engine.compose(c, "1"); a.ok(); b.engine.sync()
         val http = { m: String -> client.send(HttpRequest.newBuilder(URI("$url/v1/blocks/${a.creds.c!!.userId}")).header("authorization", "Bearer ${b.creds.c!!.accessToken}").method(m, HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString()).statusCode() }
-        assertEquals(204, http("PUT")); val id = a.engine.compose(c, "2"); a.ok(); assertEquals(MessageState.FAILED, a.store.message(id)!!.state)
-        val first = a.store.list(c).first().id; a.engine.edit(first, "badla"); a.ok(); assertEquals("1", a.store.message(first)!!.text) // refused edit is undone
-        assertEquals(204, http("DELETE")); a.engine.retry(id); a.ok(); b.engine.sync(); assertEquals(listOf("1", "2"), b.texts(c))
+        assertEquals(204, http("PUT")); val id = a.engine.compose(c, "2"); a.ok(); b.engine.sync(); a.engine.sync()
+        assertEquals(MessageState.SENT, a.store.message(id)!!.state); assertEquals(listOf("1"), b.texts(c))
+        val mine = b.engine.compose(c, "khud"); b.ok(); assertEquals(MessageState.FAILED, b.store.message(mine)!!.state)
+        assertEquals(204, http("DELETE")); a.engine.compose(c, "3"); a.ok(); b.engine.sync(); a.engine.sync(); assertEquals(listOf("1", "3"), b.texts(c).filter { it != "khud" }) // encryption goes on after the gap
+        assertEquals(MessageState.SENT, a.store.message(id)!!.state); b.engine.retry(mine); b.ok(); a.engine.sync(); assertTrue("khud" in a.texts(c))
+    }
+    @Test fun voiceIsMarkedPlayedOnBothPhones() = real {
+        val a = person(); val b = person(); val c = a.chatWith(b); b.engine.refreshChats(); val id = a.engine.compose(c, "voice"); a.ok(); b.engine.sync()
+        b.engine.markRead(c); a.engine.sync(); assertEquals(MessageState.READ, a.store.message(id)!!.state); assertEquals(false, a.store.message(id)!!.played) // seen is not heard
+        a.engine.markPlayed(id); assertEquals(false, a.store.message(id)!!.played) // my own listening does not count
+        b.engine.markPlayed(id); assertTrue(b.store.message(id)!!.played); assertEquals(emptyList(), b.store.playedWaiting()); a.engine.sync(); assertTrue(a.store.message(id)!!.played)
     }
     @Test fun verifiedPersonWithNewKeyIsHeldUntilAccepted() = real {
         val a = person(); val b = person(); val c = a.chatWith(b); b.engine.refreshChats(); a.engine.compose(c, "1"); a.ok(); b.engine.sync()

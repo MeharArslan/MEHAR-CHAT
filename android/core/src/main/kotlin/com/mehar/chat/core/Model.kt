@@ -42,6 +42,8 @@ data class Message(
     /** The phone could not decrypt it. Shown as such, never hidden. */
     val unreadable: Boolean = false,
     val place: Place? = null,
+    /** Voice: I listened to it, or the other person listened to mine. */
+    val played: Boolean = false,
 )
 
 data class Chat(

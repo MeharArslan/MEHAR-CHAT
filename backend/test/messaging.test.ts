@@ -106,6 +106,13 @@ describe('ticks, presence and typing', () => {
     expect(a.got('message_delivered').length).toBe(1); expect(a.got('message_read')).toEqual([]);
     expect((await w.db.one('SELECT read_at FROM message_receipts')).read_at).toBeNull();
   });
+  it('a voice message is marked as played, only by the listener and only with read receipts on', async () => {
+    const m = (await a.send(c, b, 'voice')).r; await b.sync(); await a.call('POST', '/v1/receipts/played', { messageIds: [m.id] }); await a.sync(); expect(a.got('message_played')).toEqual([]);
+    for (const _ of [1, 2]) expect((await b.call('POST', '/v1/receipts/played', { messageIds: [m.id] })).status).toBe(204);
+    await a.sync(); expect(a.got('message_played').length).toBe(1); expect((await a.call('GET', `/v1/messages/${m.id}/info`)).body.playedAt).toBeTruthy();
+    const n = (await a.send(c, b, 'voice 2')).r; await b.sync(); await b.call('PATCH', '/v1/me', { readReceipts: false });
+    await b.call('POST', '/v1/receipts/played', { messageIds: [n.id] }); await a.sync(); expect(a.got('message_played').length).toBe(1);
+  });
   it('typing, online and last seen are live, and respect privacy and blocking', async () => {
     await a.connect(); await b.connect();
     await until(() => a.got('user_online').some((e) => e.d.userId === b.userId));

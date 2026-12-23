@@ -8,7 +8,7 @@ import { activateSchema, newPhoneSchema, announceDevices, audit, b64, loginSchem
 import type { Config } from './config.js';
 import type { Db } from './db.js';
 import type { Files } from './files.js';
-import { idsSchema, MAY_SEE, NOT_BLOCKED, readSchema, sendSchema, type Messages } from './messages.js';
+import { idsSchema, MAY_SEE, readSchema, sendSchema, type Messages } from './messages.js';
 import type { Realtime } from './realtime.js';
 import { normalizePhone, ApiError, log, type RateLimiter } from './util.js';
 
@@ -297,7 +297,7 @@ export function publicApp({ db, cfg, auth, messages, files, admin, limits, rt }:
   const partner = async (p: Principal, id: string) => {
     if (id === p.userId) return;
     const ok = await db.one(`SELECT 1 FROM conversations c JOIN users u ON u.id = $1 AND u.status = 'active'
-      WHERE c.user_a = least($1::uuid,$2::uuid) AND c.user_b = greatest($1::uuid,$2::uuid) AND ${NOT_BLOCKED('$1', '$2')}`, [id, p.userId]);
+      WHERE c.user_a = least($1::uuid,$2::uuid) AND c.user_b = greatest($1::uuid,$2::uuid) AND NOT EXISTS (SELECT 1 FROM blocked_users b WHERE b.blocker_id = $2 AND b.blocked_id = $1)`, [id, p.userId]); // who was blocked is not told
     if (!ok) throw new ApiError(404, 'user_not_found');
   };
   const deviceRows = (q: Pick<Db, 'rows'>, id: string, p: Principal, only: string | null) => q.rows(
@@ -362,6 +362,7 @@ export function publicApp({ db, cfg, auth, messages, files, admin, limits, rt }:
   });
   app.delete('/v1/messages/:id', async (q, r) => { await messages.deleteForEveryone(me(r), uuid(q.params.id)); r.sendStatus(204); });
   app.post('/v1/receipts/delivered', json, async (q, r) => { await messages.delivered(me(r), parse(idsSchema, q.body).messageIds); r.sendStatus(204); });
+  app.post('/v1/receipts/played', json, async (q, r) => { await messages.played(me(r), parse(idsSchema, q.body).messageIds); r.sendStatus(204); });
   app.post('/v1/receipts/read', json, async (q, r) => { const b = parse(readSchema, q.body); await messages.read(me(r), b.conversationId, b.upToSeq); r.sendStatus(204); });
   app.get('/v1/sync', async (q, r) => { r.json(await messages.sync(me(r), parse(z.coerce.number().int().min(0).default(0), q.query.since))); });
 

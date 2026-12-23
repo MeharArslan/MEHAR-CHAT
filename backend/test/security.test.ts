@@ -124,11 +124,21 @@ describe('access control', () => {
   it('blocking is enforced by the server in both directions', async () => {
     const { a, b, c } = await setup(); await a.send(c, b, 'pehle'); await b.sync();
     await b.call('PUT', `/v1/blocks/${a.userId}`);
-    expect((await a.send(c, b, 'block ke baad')).r.error).toBe('recipient_unavailable');
-    expect((await a.call('GET', `/v1/users/${b.userId}/keys`)).status).toBe(404);
-    await b.sync(); expect(b.inbox.length).toBe(1);
+    // The blocked person sees one tick and is not told; the other person gets nothing, ever.
+    b.events = []; a.events = []; const x = (await a.send(c, b, 'block ke baad')).r; expect(x.seq).toBe(2);
+    expect((await a.call('GET', `/v1/users/${b.userId}/devices`)).status).toBe(200);
+    expect((await a.call('GET', '/v1/me')).status).toBe(200); expect((await a.call('GET', `/v1/users/${b.userId}/avatar`)).status).toBe(404);
+    expect(await w.db.rows('SELECT 1 FROM message_envelopes WHERE message_id = $1', [x.id])).toEqual([]);
+    await b.sync(); expect(b.inbox.length).toBe(1); expect((await b.call('GET', '/v1/conversations')).body.conversations[0].unread).toBe(1);
+    await b.call('POST', '/v1/receipts/read', { conversationId: c, upToSeq: 2 }); await a.sync();
+    expect((await a.call('GET', `/v1/messages/${x.id}/info`)).body).toMatchObject({ deliveredAt: null, readAt: null });
+    expect((await b.call('GET', `/v1/conversations/${c}/messages`)).body.messages.map((m: any) => m.id)).not.toContain(x.id);
+    expect((await a.call('DELETE', `/v1/messages/${x.id}`)).status).toBe(204); await b.sync(); expect(b.got('message_deleted')).toEqual([]);
+    // Who blocked somebody cannot write to them.
+    expect((await b.send(c, a, 'khud block kiya')).r.error).toBe('recipient_unavailable');
+    expect((await b.call('GET', `/v1/users/${a.userId}/keys`)).status).toBe(404);
     await b.call('DELETE', `/v1/blocks/${a.userId}`);
-    expect((await a.send(c, b, 'unblock')).r.seq).toBe(2);
+    expect((await a.send(c, b, 'unblock')).r.seq).toBe(3); await b.sync(); expect(b.inbox.map((m) => m.content.text ?? m.content)).toHaveLength(2);
   });
   it('SQL injection strings are treated as plain data', async () => {
     const { a } = await setup(), evil = `'); DROP TABLE users; --`;

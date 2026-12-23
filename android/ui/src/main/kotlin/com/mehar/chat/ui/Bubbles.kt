@@ -254,18 +254,20 @@ internal fun size(n: Long) = when { n >= 1_048_576 -> "%.1f MB".format(n / 1_048
 private fun Sound(rt: ChatRuntime, m: Message, f: FileRef, act: BubbleActions, load: () -> Unit, foot: @Composable () -> Unit) {
     val arrived by rt.media.arrived.collectAsStateWithLifecycle(); val here = remember(f.id, arrived) { rt.media.has(f) }; LaunchedEffect(f.id) { rt.autoLoad(f) }
     val now by rt.player.now.collectAsStateWithLifecycle(); val mine = now?.takeIf { it.id == f.id }; val ink = MaterialTheme.colorScheme.onSurfaceVariant
+    // Gray until it was listened to: by me, or by the other person if I sent it.
+    val heard = if (m.played) LocalChatColors.current.read else ink; val scope = rememberCoroutineScope()
     Column(Modifier.width(272.dp)) {
         if (!f.voice) Row(Modifier.padding(4.dp, 2.dp), verticalAlignment = Alignment.CenterVertically) { Icon(MIcons.Music, null, Modifier.size(16.dp), tint = ink); Text(" " + f.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium) }
         Row(verticalAlignment = Alignment.CenterVertically) {
             @Composable fun side() = Box(Modifier.width(54.dp), Alignment.Center) {
                 if (mine != null && (mine.on || mine.at > 0)) Box(Modifier.size(48.dp, 28.dp).clip(CircleShape).background(MaterialTheme.colorScheme.onSurface.copy(alpha = .16f)).clickable(onClickLabel = "Change speed") { rt.player.nextSpeed() }, Alignment.Center) { Text((if (mine.speed == 1f) "1" else if (mine.speed == 2f) "2" else "1.5") + "×", style = MaterialTheme.typography.labelLarge) }
-                else Box { act.face(m.mine); Box(Modifier.align(Alignment.BottomEnd).offset(4.dp, 2.dp).size(20.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surface), Alignment.Center) { Icon(MIcons.Mic, null, Modifier.size(15.dp), tint = LocalChatColors.current.read) } }
+                else Box { act.face(m.mine); Box(Modifier.align(Alignment.BottomEnd).offset(4.dp, 2.dp).size(20.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surface), Alignment.Center) { Icon(MIcons.Mic, if (m.played) "Played" else "Not played yet", Modifier.size(15.dp), tint = heard) } }
             }
             if (m.mine) side()
-            if (here) Box(Modifier.size(44.dp).clip(CircleShape).clickable { rt.player.toggle(f.id) { rt.media.source(f) } }, Alignment.Center) { Icon(if (mine?.on == true) MIcons.Pause else Icons.Filled.PlayArrow, if (mine?.on == true) "Pause" else "Play", Modifier.size(34.dp), tint = ink) }
+            if (here) Box(Modifier.size(44.dp).clip(CircleShape).clickable { if (!m.mine && !m.played) scope.launch { rt.markPlayed(m.id) }; rt.player.toggle(f.id) { rt.media.source(f) } }, Alignment.Center) { Icon(if (mine?.on == true) MIcons.Pause else Icons.Filled.PlayArrow, if (mine?.on == true) "Pause" else "Play", Modifier.size(34.dp), tint = ink) }
             else Transfer(rt, m, f, here, false, load)
             Column(Modifier.weight(1f).padding(top = 6.dp)) {
-                Wave(f.wave, if (mine != null && mine.length > 0) mine.at.toFloat() / mine.length else 0f, Modifier.fillMaxWidth().height(28.dp), if (mine != null) ({ rt.player.seek(it) }) else null)
+                Wave(f.wave, if (mine != null && mine.length > 0) mine.at.toFloat() / mine.length else 0f, Modifier.fillMaxWidth().height(28.dp), if (mine != null) ({ rt.player.seek(it) }) else null, heard)
                 Row(Modifier.fillMaxWidth().padding(top = 2.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) { Text(duration(if (mine != null && (mine.on || mine.at > 0)) mine.at else f.durationMs), style = MaterialTheme.typography.labelSmall, color = ink); foot() }
             }
             if (!m.mine) side()
@@ -275,8 +277,8 @@ private fun Sound(rt: ChatRuntime, m: Message, f: FileRef, act: BubbleActions, l
 }
 /** Bars from the recording's loudness. With [seek], a tap or a drag moves the dot. */
 @Composable
-internal fun Wave(levels: List<Int>, part: Float, modifier: Modifier, seek: ((Float) -> Unit)? = null) {
-    val done = MaterialTheme.colorScheme.onSurface.copy(alpha = .85f); val rest = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .45f); val dot = LocalChatColors.current.read; val go by rememberUpdatedState(seek)
+internal fun Wave(levels: List<Int>, part: Float, modifier: Modifier, seek: ((Float) -> Unit)? = null, dot: Color = LocalChatColors.current.read) {
+    val done = MaterialTheme.colorScheme.onSurface.copy(alpha = .85f); val rest = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .45f); val go by rememberUpdatedState(seek)
     Canvas(if (seek == null) modifier else modifier.pointerInput(Unit) { detectTapGestures { go?.invoke(it.x / size.width) } }.pointerInput(Unit) { detectHorizontalDragGestures { c, _ -> c.consume(); go?.invoke((c.position.x / size.width).coerceIn(0f, 1f)) } }) {
         val l = levels.ifEmpty { List(44) { 3 + it * 7 % 5 } }; val top = maxOf(6, l.max()); val pad = 6.dp.toPx(); val step = (size.width - 2 * pad) / l.size; val w = minOf(step * .55f, 3.dp.toPx())
         l.forEachIndexed { i, v -> val h = maxOf(w, size.height * (.12f + .88f * v / top)); drawRoundRect(if ((i + .5f) / l.size <= part) done else rest, Offset(pad + i * step + (step - w) / 2, (size.height - h) / 2), Size(w, h), CornerRadius(w / 2)) }

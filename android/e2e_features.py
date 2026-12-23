@@ -33,7 +33,8 @@ wait('Send to Bilal', 30); tap(still(lambda: wait('Send', exact=True))); wait('t
 start(A); b = still(lambda: wait('Hold to record')); long(b, 2500); time.sleep(2); shot('voice')
 if find('microphone is being used'): print('SKIP voice: this emulator has no microphone')
 else:
-    wait('Play', 20, True); start(B); wait('Play', 60, True); tap(wait('Play', exact=True)); time.sleep(1); shot('playing'); no_crash('voice'); ok('voice message recorded, sent and played')
+    wait('Play', 20, True); wait('Not played yet', 20); start(B); wait('Play', 60, True); wait('Not played yet'); shot('unheard'); time.sleep(3); start(A); wait('Not played yet'); wait('Read', 20, True); shot('seen'); ok('voice message seen but not heard: blue ticks, gray microphone and dot')
+    start(B); tap(wait('Play', exact=True)); time.sleep(1); shot('playing'); time.sleep(4); wait('Played', 20, True); start(A); wait('Played', 30, True); shot('heard'); no_crash('voice'); ok('voice message played: blue on both phones')
     start(A); b = still(lambda: wait('Hold to record')); x, y = (b[0] + b[2]) // 2, (b[1] + b[3]) // 2; n = sql('SELECT count(*) FROM messages'); adb('input', 'swipe', str(x), str(y), str(x - 500), str(y), '1500'); time.sleep(2); assert sql('SELECT count(*) FROM messages') == n; ok('sliding away cancels a recording')
 
 # --- emoji, reaction from the full list, removing it
@@ -56,6 +57,34 @@ assert find('Delivered', True), 'one tick only: ' + str(words()); assert 'Ready 
 adb('input', 'keyevent', 'KEYCODE_HOME'); time.sleep(20)
 def work(): return sum(int(x) for x in adb('cat', f"/proc/{adb('pidof', B).strip()}/stat").rsplit(')', 1)[1].split()[11:13])
 one = work(); time.sleep(60); used = (work() - one) / 100; print(f'closed app, processor time in one minute: {used} s'); assert used < 1.5, f'busy in the background: {used} s a minute'; ok('the closed app stays connected and quiet')
+
+# --- notification: photo, and no text when it is switched off
+def note(): return ''.join(x for x in adb('dumpsys', 'notification', '--noredact').split('NotificationRecord(')[1:] if f'pkg={B} ' in x[:300] and 'channel=messages' in x)
+def until_note(t, sec=30):
+    end = time.time() + sec
+    while time.time() < end:
+        if t in note(): return note()
+        time.sleep(1)
+    raise AssertionError(f'{t} not in the notification: ' + note()[:1500])
+def text_switch():
+    home(B); tap(wait('Settings', exact=True)); tap(still(lambda: wait('Notifications'))); b = still(lambda: wait('Message text in notifications')); y = (b[1] + b[3]) // 2 + 20; tap([w - 130, y, w - 90, y + 20]); time.sleep(1); shot('textswitch'); adb('input', 'keyevent', 'KEYCODE_HOME'); time.sleep(1)
+home(B); adb('input', 'keyevent', 'KEYCODE_HOME'); chat(A, 'Bilal'); send('dikhao NOTE1'); n = until_note('NOTE1'); assert re.search(r'largeIcon=Icon\(typ=BITMAP', n), 'no photo: ' + n[:2500]; adb('cmd', 'statusbar', 'expand-notifications'); time.sleep(2); shot('notephoto'); adb('cmd', 'statusbar', 'collapse'); ok('notification with the photo of the person')
+text_switch(); n = note(); assert 'NOTE1' not in n, 'old text stayed: ' + n[:2500]
+chat(A, 'Bilal'); send('chupao NOTE2'); time.sleep(6); n = until_note('new message'); assert 'NOTE2' not in n and 'NOTE1' not in n, 'text is shown: ' + n[:2500]; adb('cmd', 'statusbar', 'expand-notifications'); time.sleep(2); shot('notehidden'); adb('cmd', 'statusbar', 'collapse'); ok('text switched off: name and photo only, also for older messages')
+text_switch(); until_note('NOTE2'); chat(B, 'Ali'); wait('NOTE2')
+
+# --- blocked: one tick, nothing arrives, no hint; it goes on after unblocking
+chat(A, 'Bilal'); tap(still(lambda: wait('Bilal_Lahore'))); tap(scroll_to('Block Bilal')); tap(still(lambda: wait('Block', exact=True))); wait('You blocked Bilal_Lahore'); wait('Tap to unblock'); assert not find('Hold to record'), 'can still write'; shot('blocked')
+chat(B, 'Ali'); send('block BLK1'); time.sleep(6); assert find('Sent', True) and not find('Not sent'), 'the blocked person is told: ' + str(words()); shot('blockedother'); start(A); time.sleep(2); assert not find('BLK1'), 'a blocked message arrived'
+tap(wait('Tap to unblock')); wait('Hold to record'); start(B); send('ab BLK2'); start(A); wait('BLK2', 40); assert not find('BLK1'); ok('blocked: one tick, nothing arrives; writing works again after unblocking')
+
+# --- the phone's database from version 0.5.1 is taken over with all messages
+if 'sqlite3' in adb('which', 'sqlite3', check=False):
+    chat(A, 'Bilal'); wait('BLK2'); adb('am', 'force-stop', A); time.sleep(1)
+    def q(x): return sh('adb', 'shell', f"run-as {A} sqlite3 databases/mehar-chat.db '{x}'", check=False).strip()
+    print('before', q('PRAGMA user_version; SELECT count(*) FROM messages')); print(q('ALTER TABLE messages DROP COLUMN played; DROP TABLE played; PRAGMA user_version=3')); v = q('PRAGMA user_version')
+    if v == '3': adb('logcat', '-c'); chat(A, 'Bilal'); wait('BLK2'); no_crash('database update'); assert q('PRAGMA user_version') == '4', 'not updated'; print('after', q('SELECT count(*) FROM messages')); ok('database of 0.5.1 updated, messages kept')
+    else: print('SKIP database update: cannot go back on this Android', v)
 
 # --- special privacy: online hidden, last seen shown
 sh(*CLI, 'special', '+923001110001', 'on'); adb('am', 'force-stop', A); home(A); tap(wait('Settings', exact=True)); tap(still(lambda: wait('Privacy'))); wait('Special privacy', 20); tap(still(lambda: wait('Show when I am online'))); shot('special')

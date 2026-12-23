@@ -184,7 +184,12 @@ fun ChatScreen(rt: ChatRuntime, chatId: String, me: String, back: () -> Unit) {
             val answer: (@Composable () -> Unit)? = if (quoted == null) null else ({
                 AnswerCard(quoted, name, editing != null) { if (editing != null) text = TextFieldValue(c?.draft.orEmpty()); editing = null; reply = null }
             })
-            if (c?.blocked == true) TextButton({ act { rt.block(c.peerId, false) } }, Modifier.fillMaxWidth().padding(8.dp)) { Text("You blocked ${c.name}. Tap to unblock.") }
+            if (c?.blocked == true) Surface(Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.surfaceContainer) {
+                Column(Modifier.clickable { act { rt.block(c.peerId, false) } }.padding(20.dp, 14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("You blocked ${c.name}", fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold); Text("You cannot send or receive messages in this chat.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Tap to unblock", Modifier.padding(top = 8.dp), color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
+                }
+            }
             else Composer(rt, text ?: TextFieldValue(), { if (it.text != text?.text) typed = true; text = it }, editing != null, (editing ?: reply)?.id, { attach = true }, ::takePicture, ::say, { on -> rt.typing(chatId, on, true) }, { panel = it }, answer,
                 { take -> val r = reply?.id; reply = null; startAt = null; act { rt.send(chatId, "", r, listOf(rt.media.prepareVoice(take.file, take.ms, take.wave))) } }) {
                 val t = text?.text.orEmpty().trim(); val e = editing; val r = reply
@@ -218,7 +223,7 @@ fun ChatScreen(rt: ChatRuntime, chatId: String, me: String, back: () -> Unit) {
         val i by produceState<Pair<MessageInfo?, String?>>(null to null) { var r: MessageInfo? = null; val p = attempt { r = rt.api.messageInfo(m.id) }; value = r to p }
         AlertDialog({ about = null }, { TextButton({ about = null }) { Text("Close") } }, title = { Text("Message info") }, text = {
             Column { val x = i.first; fun t(v: Long?) = v?.let { dayLabel(dayOf(it)) + ", " + clock(it) } ?: "Not yet"
-                if (i.second != null) Text(i.second!!) else if (x == null) CircularProgressIndicator() else { Text("Sent: " + t(x.sentAt)); Text("Delivered: " + t(x.deliveredAt)); Text("Read: " + if (x.readAt == null && rt.me.value?.readReceipts == false) "Read receipts are off" else t(x.readAt)) } }
+                if (i.second != null) Text(i.second!!) else if (x == null) CircularProgressIndicator() else { Text("Sent: " + t(x.sentAt)); Text("Delivered: " + t(x.deliveredAt)); Text("Read: " + if (x.readAt == null && rt.me.value?.readReceipts == false) "Read receipts are off" else t(x.readAt)); if (m.files.any { f -> f.voice }) Text("Played: " + t(x.playedAt)) } }
         })
     }
     if (delete.isNotEmpty()) {

@@ -40,9 +40,9 @@ data class Person(val phone: String, val name: String, val status: String)
 data class CodeRequest(val phone: String, val name: String, val member: Boolean)
 enum class CodeStatus { VALID, EXPIRED, INVALID }
 data class SignedInPhone(val id: String, val name: String, val lastActive: Long, val current: Boolean)
-class MessageInfo(val sentAt: Long, val deliveredAt: Long?, val readAt: Long?)
+class MessageInfo(val sentAt: Long, val deliveredAt: Long?, val readAt: Long?, val playedAt: Long?)
 class Invite(val phone: String, val code: String)
-class RemoteReceipt(val id: String, val seq: Long, val delivered: Boolean, val read: Boolean, val deleted: Boolean)
+class RemoteReceipt(val id: String, val seq: Long, val delivered: Boolean, val read: Boolean, val deleted: Boolean, val played: Boolean)
 
 /** Typed client for the MEHAR CHAT server. No Android types, so it runs in plain JVM tests and in other apps. */
 class Api(private val http: HttpPort, private val creds: CredentialStore) {
@@ -145,9 +145,9 @@ class Api(private val http: HttpPort, private val creds: CredentialStore) {
     }
     suspend fun receipts(chatId: String, before: Long, limit: Int = 200) =
         call("GET", "/v1/conversations/$chatId/messages?before=$before&limit=$limit").list("messages").map {
-            RemoteReceipt(it.need("id"), it.long("seq") ?: 0, it.time("deliveredAt") != null, it.time("readAt") != null, it.time("deletedAt") != null)
+            RemoteReceipt(it.need("id"), it.long("seq") ?: 0, it.time("deliveredAt") != null, it.time("readAt") != null, it.time("deletedAt") != null, it.time("playedAt") != null)
         }
-    suspend fun messageInfo(id: String) = call("GET", "/v1/messages/$id/info").let { MessageInfo(it.time("sentAt")!!, it.time("deliveredAt"), it.time("readAt")) }
+    suspend fun messageInfo(id: String) = call("GET", "/v1/messages/$id/info").let { MessageInfo(it.time("sentAt")!!, it.time("deliveredAt"), it.time("readAt"), it.time("playedAt")) }
 
     // Files are already encrypted when they get here.
     suspend fun createFile(size: Long, sha256: String) = call("POST", "/v1/attachments", buildJsonObject { put("size", size); put("sha256", sha256) }).need("id")
@@ -170,6 +170,7 @@ class Api(private val http: HttpPort, private val creds: CredentialStore) {
         })
         return SendReply(o.long("seq")!!, o.time("createdAt")!!)
     }
+    suspend fun played(ids: List<String>) { ids.chunked(200).forEach { part -> call("POST", "/v1/receipts/played", buildJsonObject { putJsonArray("messageIds") { part.forEach { add(it) } } }) } }
     suspend fun delivered(ids: List<String>) { ids.chunked(200).forEach { part -> call("POST", "/v1/receipts/delivered", buildJsonObject { putJsonArray("messageIds") { part.forEach { add(it) } } }) } }
     suspend fun read(chatId: String, upTo: Long) { call("POST", "/v1/receipts/read", buildJsonObject { put("conversationId", chatId); put("upToSeq", upTo) }) }
     suspend fun deleteForEveryone(id: String) { call("DELETE", "/v1/messages/$id") }

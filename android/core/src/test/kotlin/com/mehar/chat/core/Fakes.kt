@@ -38,6 +38,10 @@ class MemoryStore : Store {
     override suspend fun newestSeq(chatId: String) = list(chatId).mapNotNull { it.seq }.maxOrNull() ?: 0
     override suspend fun countAfter(chatId: String, seq: Long) = list(chatId).count { !it.mine && (it.seq ?: 0) > seq }
     override suspend fun clearMessages(chatId: String, upTo: Long): Message? { s = s.copy(messages = s.messages.filterValues { it.chatId != chatId || (it.seq ?: Long.MAX_VALUE) > upTo }); return list(chatId).lastOrNull() }
+    private val heard = LinkedHashSet<String>()
+    override suspend fun playedWaiting() = heard.toList()
+    override suspend fun addPlayed(id: String) { heard += id }
+    override suspend fun removePlayed(ids: List<String>) { heard -= ids.toSet() }
     override suspend fun outbox() = s.outbox.values.sortedBy { it.createdAt }
     override suspend fun saveOutbox(item: OutboxItem) { s = s.copy(outbox = s.outbox + (item.id to item)) }
     override suspend fun removeOutbox(id: String) { s = s.copy(outbox = s.outbox - id) }
