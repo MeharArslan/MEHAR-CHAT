@@ -23,7 +23,7 @@ data class MessageRow(
     val id: String, val chatId: String, val senderId: String, val mine: Boolean, val seq: Long?, val sortKey: Long, val at: Long, val state: Int, val text: String, val replyTo: String?,
     val files: String, val reactions: String, val edited: Boolean, val deleted: Boolean, val forwarded: Boolean, val unreadable: Boolean,
     val place: String?,
-    @ColumnInfo(defaultValue = "0") val played: Boolean,
+    @ColumnInfo(defaultValue = "0") val played: Boolean = false,
 )
 /** Voice messages listened to and not yet reported to the server. */
 @Entity(tableName = "played") data class PlayedRow(@PrimaryKey val id: String)
