@@ -152,7 +152,7 @@ jobs:
     needs: test-apks
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    strategy: { fail-fast: false, matrix: { include: [{ api: 34, part: chat }, { api: 34, part: features }, { api: 29, part: chat }, { api: 36, part: features }, { api: 34, part: push }] } }
+    strategy: { fail-fast: false, matrix: { include: [{ api: 34, part: chat }, { api: 34, part: features }, { api: 29, part: chat }, { api: 36, part: features }, { api: 36, part: push }] } }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
