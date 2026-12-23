@@ -267,7 +267,7 @@ private fun Sound(rt: ChatRuntime, m: Message, f: FileRef, act: BubbleActions, l
             if (here) Box(Modifier.size(44.dp).clip(CircleShape).clickable { if (!m.mine && !m.played) scope.launch { rt.markPlayed(m.id) }; rt.player.toggle(f.id) { rt.media.source(f) } }, Alignment.Center) { Icon(if (mine?.on == true) MIcons.Pause else Icons.Filled.PlayArrow, if (mine?.on == true) "Pause" else "Play", Modifier.size(34.dp), tint = ink) }
             else Transfer(rt, m, f, here, false, load)
             Column(Modifier.weight(1f).padding(top = 6.dp)) {
-                Wave(f.wave, if (mine != null && mine.length > 0) mine.at.toFloat() / mine.length else 0f, Modifier.fillMaxWidth().height(28.dp), if (mine != null) ({ rt.player.seek(it) }) else null, heard)
+                Wave(f.wave, if (mine != null && mine.length > 0) mine.at.toFloat() / mine.length else 0f, Modifier.fillMaxWidth().height(28.dp), heard, if (mine != null) ({ rt.player.seek(it) }) else null)
                 Row(Modifier.fillMaxWidth().padding(top = 2.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) { Text(duration(if (mine != null && (mine.on || mine.at > 0)) mine.at else f.durationMs), style = MaterialTheme.typography.labelSmall, color = ink); foot() }
             }
             if (!m.mine) side()
@@ -277,7 +277,7 @@ private fun Sound(rt: ChatRuntime, m: Message, f: FileRef, act: BubbleActions, l
 }
 /** Bars from the recording's loudness. With [seek], a tap or a drag moves the dot. */
 @Composable
-internal fun Wave(levels: List<Int>, part: Float, modifier: Modifier, seek: ((Float) -> Unit)? = null, dot: Color = LocalChatColors.current.read) {
+internal fun Wave(levels: List<Int>, part: Float, modifier: Modifier, dot: Color = LocalChatColors.current.read, seek: ((Float) -> Unit)? = null) {
     val done = MaterialTheme.colorScheme.onSurface.copy(alpha = .85f); val rest = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .45f); val go by rememberUpdatedState(seek)
     Canvas(if (seek == null) modifier else modifier.pointerInput(Unit) { detectTapGestures { go?.invoke(it.x / size.width) } }.pointerInput(Unit) { detectHorizontalDragGestures { c, _ -> c.consume(); go?.invoke((c.position.x / size.width).coerceIn(0f, 1f)) } }) {
         val l = levels.ifEmpty { List(44) { 3 + it * 7 % 5 } }; val top = maxOf(6, l.max()); val pad = 6.dp.toPx(); val step = (size.width - 2 * pad) / l.size; val w = minOf(step * .55f, 3.dp.toPx())
