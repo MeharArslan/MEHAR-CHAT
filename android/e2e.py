@@ -47,7 +47,8 @@ def back(): adb('input', 'keyevent', '4'); time.sleep(.8)
 def start(p): adb('am', 'start', '-W', '-n', f'{p}/{ACT}'); time.sleep(1.5)
 def shot(name):
     raw = subprocess.run(['adb', 'exec-out', 'screencap', '-p'], capture_output=True).stdout; open(f'{name}.png', 'wb').write(raw)
-    subprocess.run(['convert', f'{name}.png', '-resize', '330x', '-quality', '60', f'{name}.jpg']); print(f'SHOT {name} ' + base64.b64encode(open(f'{name}.jpg', 'rb').read()).decode(), flush=True)
+    if subprocess.run(['convert', f'{name}.png', '-resize', '330x', '-quality', '60', f'{name}.jpg'], stderr=subprocess.DEVNULL).returncode: return print(f'no picture of {name}: the screen is protected') # the phone's own PIN screen
+    print(f'SHOT {name} ' + base64.b64encode(open(f'{name}.jpg', 'rb').read()).decode(), flush=True)
 def ok(s): print('PASS', s, flush=True)
 def person(phone, name): return re.search(r"code: '([^']+)'", sh(*CLI, 'create-user', phone, name))[1]
 
@@ -105,7 +106,7 @@ if PART == 'features':
         title, code = part.split('\n', 1)
         try: exec(code); no_crash(title)
         except (AssertionError, SystemExit, IndexError, TypeError) as e:
-            failed.append(title); print(f'FAIL {title}\n{str(e)[:1500]}', flush=True); shot(f'fail{i}'); adb('logcat', '-c', check=False)
+            failed.append(title); print(f'FAIL {title}\n{str(e)[:1500]}', flush=True); print(adb('logcat', '-d', '-s', 'MEHAR:*', 'MediaPlayer:*', 'MediaPlayerNative:*', check=False)[-900:]); shot(f'fail{i}'); adb('logcat', '-c', check=False)
             for p in (A, B): adb('am', 'force-stop', p)
             for p, n in ((B, 'Ali'), (A, 'Bilal')):
                 start(p)

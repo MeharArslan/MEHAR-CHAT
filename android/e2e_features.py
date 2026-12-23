@@ -43,15 +43,15 @@ start(A); tap(still(lambda: wait('\U0001F680'))); tap(still(lambda: wait('Tap to
 
 # --- swipe to reply, jump to the original
 send('Hisab bhej do'); start(A); b = still(lambda: wait('Hisab bhej do')); y = (b[1] + b[3]) // 2; adb('input', 'swipe', str(b[0] + 40), str(y), str(b[0] + 520), str(y), '350'); wait('Cancel reply'); send('bhej diya REPLY1'); start(B); wait('REPLY1', 30); shot('quote'); assert sum('Hisab bhej do' in t for t in words()) >= 1; tap(still(lambda: wait('Go to message') if find('Go to message') else [b2 for t, d, _, b2 in nodes() if 'Hisab bhej do' in t][-1])); time.sleep(4); no_crash('jump'); shot('afterjump')
-b = [b2 for t, d, _, b2 in nodes() if 'Hisab bhej do' in t][0]; sh('sh', '-c', 'adb exec-out screencap -p > j.png'); px = lambda x, y: sh('convert', 'j.png', '-format', f'%[pixel:p{{{x},{y}}}]', 'info:').strip()
-assert px(4, (b[1] + b[3]) // 2) == px(w // 2 - 60, (b[1] + b[3]) // 2) or px(30, (b[1] + b[3]) // 2) == px(4, (b[1] + b[3]) // 2), 'still highlighted'; ok('swipe to reply; the highlight goes away again')
+b = [b2 for t, d, _, b2 in nodes() if 'Hisab bhej do' in t and b2[0] > w * .4][0]; sh('sh', '-c', 'adb exec-out screencap -p > j.png'); px = lambda x: sh('convert', 'j.png', '-format', f'%[pixel:p{{{x},{(b[1] + b[3]) // 2}}}]', 'info:').strip()
+assert px(4) == px(60) == px(w // 3), f'still highlighted: {px(4)} {px(60)} {px(w // 3)}'; ok('swipe to reply; the highlight goes away again')
 
 # --- photo from the chat list, and search inside a chat
 home(A); b = wait('Bilal_Lahore'); tap([b[0] - 150, b[1], b[0] - 60, b[3] + 40] if not find('View photo') else find('View photo')); wait('Full screen'); shot('peek'); tap(still(lambda: wait('Full screen'))); time.sleep(3); shot('peekfull'); assert not find('No connection'); back(); ok('photo opened from the chat list')
 tap(wait('Bilal_Lahore')); tap(still(lambda: wait('More options'))); shot('chatmore'); tap(still(lambda: wait('Search in chat'))); write('Search messages', 'pehla'); wait('Salam pehla'); tap(still(lambda: [b2 for t, d, _, b2 in nodes() if 'Salam pehla' in t][-1])); wait('Salam pehla'); wait('More options'); ok('search inside a chat')
 
 # --- video
-adb('screenrecord', '--time-limit', '4', '--size', '360x640', '/sdcard/Movies/v1.mp4'); adb('content', 'call', '--uri', 'content://media', '--method', 'scan_volume', '--arg', 'external_primary', check=False); time.sleep(2)
+sh('ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc=size=640x360:rate=25:duration=4', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=4', '-c:v', 'libx264', '-profile:v', 'baseline', '-pix_fmt', 'yuv420p', '-c:a', 'aac', 'v1.mp4'); sh('adb', 'push', 'v1.mp4', '/sdcard/Movies/v1.mp4'); adb('content', 'call', '--uri', 'content://media', '--method', 'scan_volume', '--arg', 'external_primary', check=False); time.sleep(2)
 start(A); tap(still(lambda: wait('Attach'))); tap(still(lambda: wait('Gallery'))); b = wait('Video taken on', 30); tap(still(lambda: b)); time.sleep(1)
 for x in ('Add (1)', 'Add', 'Done'):
     if find(x): tap(find(x)); break
@@ -60,7 +60,9 @@ wait('Send to Bilal', 30); time.sleep(3); shot('videopreview'); assert not find(
 # --- audio file
 import struct, math; pcm = b''.join(struct.pack('<h', int(9000 * math.sin(i / 8))) for i in range(24000)); open('awaz.wav', 'wb').write(b'RIFF' + struct.pack('<I', 36 + len(pcm)) + b'WAVEfmt ' + struct.pack('<IHHIIHH', 16, 1, 1, 8000, 16000, 2, 16) + b'data' + struct.pack('<I', len(pcm)) + pcm)
 sh('adb', 'push', 'awaz.wav', '/sdcard/Download/awaz.wav'); adb('content', 'call', '--uri', 'content://media', '--method', 'scan_volume', '--arg', 'external_primary', check=False)
-start(A); tap(still(lambda: wait('Attach'))); tap(still(lambda: wait('Audio', exact=True))); tap(still(lambda: wait('awaz', 30))); time.sleep(1)
+start(A); tap(still(lambda: wait('Attach'))); tap(still(lambda: wait('Audio', exact=True))); time.sleep(2)
+if not find('awaz'): tap(wait('Show roots')); time.sleep(1); tap(still(lambda: [b2 for t, d, _, b2 in nodes() if t == 'Downloads'][-1]))
+tap(still(lambda: wait('awaz', 30))); time.sleep(1)
 if find('SELECT') or find('Select', True): tap(find('SELECT') or find('Select', True))
 wait('Send to Bilal', 30); tap(still(lambda: wait('Send', exact=True))); wait('awaz.wav', 30); start(B); wait('awaz.wav', 60); tap(still(lambda: wait('Download', exact=True))); time.sleep(3); l = [b2 for t, d, _, b2 in nodes() if d == 'Play']; tap(l[-1]); time.sleep(1); shot('audio'); no_crash('audio'); ok('audio file sent, downloaded and played')
 

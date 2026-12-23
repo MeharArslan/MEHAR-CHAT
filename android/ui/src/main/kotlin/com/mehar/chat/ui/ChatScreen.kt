@@ -300,7 +300,8 @@ private fun VerifySheet(rt: ChatRuntime, chatId: String, name: String, close: ()
     var keys by remember { mutableStateOf<Fingerprints?>(null) }; var problem by remember { mutableStateOf<String?>(null) }; var round by remember { mutableIntStateOf(0) }; val scope = rememberSafeScope(rt)
     LaunchedEffect(round) { try { keys = rt.fingerprints(chatId) } catch (e: IOException) { problem = "No internet. Try again." } catch (e: ApiException) { problem = "$name's keys are not available." } catch (e: SignedOut) { problem = "Signed out." } catch (e: UntrustedKey) { problem = "The server returned a key that does not check out. Do not send anything private." } }
     ModalBottomSheet(close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).navigationBarsPadding().padding(bottom = 16.dp)) {
+        // Full height from the start: a sheet that grows when the keys arrive could stay half below the screen.
+        Column(Modifier.fillMaxHeight(.92f).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).navigationBarsPadding().padding(bottom = 16.dp)) {
             Text("Verify $name", style = MaterialTheme.typography.titleLarge); Spacer(Modifier.height(8.dp))
             Text("Open this screen on both phones. Your key here must match what $name sees for you, and the other way round.", color = MaterialTheme.colorScheme.onSurfaceVariant)
             problem?.let { Text(it, Modifier.padding(top = 12.dp), color = MaterialTheme.colorScheme.error) }

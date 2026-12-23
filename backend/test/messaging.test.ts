@@ -111,6 +111,7 @@ describe('ticks, presence and typing', () => {
     await until(() => a.got('user_online').some((e) => e.d.userId === b.userId));
     await b.emit('typing_start', { conversationId: c }); await b.emit('typing_stop', { conversationId: c });
     await until(() => a.got('typing_start').length && a.got('typing_stop').length);
+    await b.emit('typing_start', { conversationId: c, what: 'audio' }); await until(() => a.got('typing_start').length === 2); expect(a.got('typing_start').map((e) => e.d.what)).toEqual(['text', 'audio']);
     b.offline();
     expect((await until(() => a.got('user_offline')[0])).d.lastSeenAt).toBeTruthy();
     await b.call('PATCH', '/v1/me', { onlineVisible: 'nobody', lastSeenVisible: 'nobody' });

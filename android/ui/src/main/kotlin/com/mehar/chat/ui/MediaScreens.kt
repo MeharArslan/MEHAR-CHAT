@@ -117,7 +117,7 @@ internal fun Zoomable(b: ImageBitmap, modifier: Modifier) {
 internal fun Video(set: (MediaPlayer) -> Unit, modifier: Modifier) {
     val p = remember { MediaPlayer() }; var ready by remember { mutableStateOf(false) }; var on by remember { mutableStateOf(false) }; var at by remember { mutableIntStateOf(0) }; var ratio by remember { mutableFloatStateOf(1f) }; var bad by remember { mutableStateOf(false) }
     DisposableEffect(Unit) {
-        try { set(p); p.setOnPreparedListener { ready = true; if (it.videoHeight > 0) ratio = it.videoWidth.toFloat() / it.videoHeight; it.seekTo(1) }; p.setOnVideoSizeChangedListener { _, w, h -> if (h > 0) ratio = w.toFloat() / h }; p.setOnCompletionListener { on = false }; p.setOnErrorListener { _, _, _ -> bad = true; true }; p.prepareAsync() } catch (_: Exception) { bad = true }
+        try { set(p); p.setOnPreparedListener { ready = true; if (it.videoHeight > 0) ratio = it.videoWidth.toFloat() / it.videoHeight; it.seekTo(1) }; p.setOnVideoSizeChangedListener { _, w, h -> if (h > 0) ratio = w.toFloat() / h }; p.setOnCompletionListener { on = false }; p.setOnErrorListener { _, what, extra -> android.util.Log.w("MEHAR", "video error $what $extra"); bad = true; true }; p.prepareAsync() } catch (e: Exception) { android.util.Log.w("MEHAR", "video error ${e.javaClass.name}"); bad = true }
         onDispose { p.release() }
     }
     LifecycleStartEffect(Unit) { onStopOrDispose { try { if (on) p.pause() } catch (_: IllegalStateException) {}; on = false } }
