@@ -102,17 +102,25 @@ class Notifications(private val c: Context) {
 class StayConnected : android.app.Service() {
     override fun onBind(intent: Intent?) = null
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val rt = ChatRuntime.getOrNull()?.takeIf { it.ready }
+        val rt = ChatRuntime.getOrNull()
         try { androidx.core.app.ServiceCompat.startForeground(this, 2, (rt ?: return END.also { stopSelf() }).notifications.connected(), if (Build.VERSION.SDK_INT >= 34) android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING else 0) }
         catch (_: RuntimeException) { stopSelf(); return END } // not allowed right now; the next start of the app tries again
-        if (!rt.stayConnected) { stopSelf(); return END }
+        // Only after startForeground: stopping earlier makes Android end the whole app.
+        if (!rt.ready || !rt.stayConnected) { stopSelf(); return END }
         rt.background.value = true
         return START_STICKY
     }
     override fun onDestroy() { ChatRuntime.getOrNull()?.background?.value = false; super.onDestroy() }
     companion object {
         private const val END = START_NOT_STICKY
-        fun start(c: Context) { try { ContextCompat.startForegroundService(c, Intent(c, StayConnected::class.java)) } catch (_: RuntimeException) {} }
+        /**
+         * While the app is in front a plain start is allowed. It carries no deadline; with startForegroundService Android ends the app when a busy
+         * phone needs more than some seconds, or when the service is stopped at once.
+         */
+        fun start(c: Context) {
+            val i = Intent(c, StayConnected::class.java)
+            try { c.startService(i) } catch (_: IllegalStateException) { try { ContextCompat.startForegroundService(c, i) } catch (_: RuntimeException) {} }
+        }
         fun stop(c: Context) { c.stopService(Intent(c, StayConnected::class.java)) }
     }
 }

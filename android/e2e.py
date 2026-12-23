@@ -4,7 +4,9 @@ The second copy is the optimised (R8) build. This finds broken builds early; it 
 import base64, os, re, subprocess, sys, time, xml.etree.ElementTree as ET
 A, B, ACT = 'com.mehar.chat.debug', 'com.mehar.chat.perf', 'com.mehar.chat.app.MainActivity'
 CLI = os.environ['CLI'].split()
-def sh(*a, check=True): return subprocess.run(a, check=check, capture_output=True, text=True).stdout
+def sh(*a, check=True):
+    try: return subprocess.run(a, check=check, capture_output=True, text=True, timeout=240).stdout
+    except subprocess.TimeoutExpired: raise SystemExit('no answer in 4 minutes: ' + ' '.join(map(str, a))[:200])
 def adb(*a, check=True): return sh('adb', 'shell', *a, check=check)
 def nodes(again=3):
     for _ in range(5):
@@ -75,7 +77,7 @@ def report():
     if find('had a problem'):
         tap(find('Show report')); time.sleep(1); print('REPORT', words()); shot('report'); tap(find('No', True) or wait('No', 5)); time.sleep(1)
 def crashes(): return sh('adb', 'logcat', '-d', '-s', 'AndroidRuntime:E', check=False)
-def no_crash(what): c = crashes(); assert 'FATAL' not in c, f'CRASH: {what}\n' + c[-3500:]
+def no_crash(what): c = crashes(); assert 'FATAL' not in c, f'CRASH: {what}\n' + c[-3500:]; a = sh('adb', 'logcat', '-d', '-s', 'ActivityManager:E', check=False); assert 'ANR in com.mehar' not in a, f'NOT RESPONDING: {what}\n' + a[-3500:]
 def contact(i, name, number):
     # A normal contact in the phone's own list, as the Contacts app would save it.
     uri = 'content://com.android.contacts/'; adb('content', 'insert', '--uri', uri + 'raw_contacts', '--bind', 'account_type:n:', '--bind', 'account_name:n:')

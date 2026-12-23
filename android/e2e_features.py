@@ -53,12 +53,15 @@ home(B); adb('input', 'keyevent', 'KEYCODE_HOME'); time.sleep(2); chat(A, 'Bilal
 send('band app mein BG1'); end = time.time() + 15
 while time.time() < end and not find('Delivered', True): time.sleep(.5)
 assert find('Delivered', True), 'one tick only: ' + str(words()); assert 'Ready for new messages' in adb('dumpsys', 'notification', '--noredact'); shot('background'); assert 'BG1' in adb('dumpsys', 'notification', '--noredact'), 'no notification'; ok('two ticks and a notification while the app is closed')
+adb('input', 'keyevent', 'KEYCODE_HOME'); time.sleep(20)
+def work(): return sum(int(x) for x in adb('cat', f"/proc/{adb('pidof', B).strip()}/stat").rsplit(')', 1)[1].split()[11:13])
+one = work(); time.sleep(60); used = (work() - one) / 100; print(f'closed app, processor time in one minute: {used} s'); assert used < 1.5, f'busy in the background: {used} s a minute'; ok('the closed app stays connected and quiet')
 
 # --- special privacy: online hidden, last seen shown
 sh(*CLI, 'special', '+923001110001', 'on'); adb('am', 'force-stop', A); home(A); tap(wait('Settings', exact=True)); tap(still(lambda: wait('Privacy'))); wait('Special privacy', 20); tap(still(lambda: wait('Show when I am online'))); shot('special')
 l = [b4 for t, d, c4, b4 in nodes() if 'online' in t and 'Show' in t]; y = (l[0][1] + l[0][3]) // 2; tap([w - 130, y, w - 90, y + 20]); time.sleep(2)
 assert sql("SELECT online_visible || last_seen_visible FROM user_settings s JOIN users u ON u.id = s.user_id WHERE phone = '+923001110001'") == 'nobodychats', 'switch did nothing'; shot('special2'); ok('special privacy: online hidden, last seen kept')
-sh(*CLI, 'special', '+923001110001', 'off'); start(B); 
+sh(*CLI, 'special', '+923001110001', 'off'); chat(B, 'Ali')
 
 # --- swipe to reply, jump to the original
 send('Hisab bhej do'); start(A); b = still(lambda: wait('Hisab bhej do')); y = (b[1] + b[3]) // 2; adb('input', 'swipe', str(b[0] + 40), str(y), str(b[0] + 520), str(y), '350'); wait('Cancel reply'); send('bhej diya REPLY1'); start(B); wait('REPLY1', 30); shot('quote'); assert sum('Hisab bhej do' in t for t in words()) >= 1; tap(still(lambda: wait('Go to message') if find('Go to message') else [b2 for t, d, _, b2 in nodes() if 'Hisab bhej do' in t][-1])); time.sleep(4); no_crash('jump'); shot('afterjump')
