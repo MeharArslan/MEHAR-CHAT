@@ -39,6 +39,11 @@ echo "### admin, crash recovery, reboot settings"
 mehar-chat create-user 03001234567 Ahmed Khan | grep "code:"; mehar-chat users | grep 'Ahmed Khan'; mehar-chat status
 kill -9 "$(systemctl show -p MainPID --value mehar-chat)"; sleep 6; curl -sf https://meharchat.duckdns.org/health
 systemctl is-enabled mehar-chat mehar-chat-backup.timer mehar-chat-health.timer; systemctl start mehar-chat-backup mehar-chat-health; ls /var/backups/mehar-chat
+echo "### push key: a wrong file changes nothing; a right one is kept private and Google is asked"
+env0=$(sha256sum /etc/mehar-chat/env); ! echo '{"type":"x"}' | mehar-chat set-push || exit 1; [ ! -e /etc/mehar-chat/fcm.json ] && [ "$env0" = "$(sha256sum /etc/mehar-chat/env)" ]
+node -e 'const k=require("crypto").generateKeyPairSync("rsa",{modulusLength:2048}).privateKey.export({type:"pkcs8",format:"pem"});console.log(JSON.stringify({type:"service_account",project_id:"test",client_email:"x@y.z",private_key:k,token_uri:"https://oauth2.googleapis.com/token"}))' > /srv/k.json
+mehar-chat set-push < /srv/k.json 2>&1 | tee /srv/push || true; grep -q 'refused the key' /srv/push
+[ "$(stat -c '%a %U %G' /etc/mehar-chat/fcm.json)" = '640 root mehar-chat' ]; ! runuser -u nobody -- cat /etc/mehar-chat/fcm.json; curl -sf https://meharchat.duckdns.org/health
 echo "### update keeps data"
 env=$(sha256sum /etc/mehar-chat/env); bash -s < "$DEPLOY" | tee /srv/out2; grep -q DONE /srv/out2; [ "$env" = "$(sha256sum /etc/mehar-chat/env)" ]; mehar-chat users | grep 'Ahmed Khan'
 [ -z "$(cd / && runuser -u postgres -- psql -XAtc "select 1 from pg_database where datname='mehar_chat_restore_test'")" ]

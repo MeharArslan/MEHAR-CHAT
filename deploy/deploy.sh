@@ -149,6 +149,12 @@ set -a; . $CONF/env; set +a; cd /
 case "\$1" in
   status) systemctl --no-pager status mehar-chat | head -12; curl -s http://127.0.0.1:$PORT/health; echo; ls $BK | tail -3;;
   log) journalctl -u mehar-chat -n "\${2:-50}" --no-pager;;
+  set-push) # the key stays in this folder, readable by the service only
+    umask 077; N=$CONF/fcm.new; cat > \$N
+    $NODE -e 'const k=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));if(k.type!=="service_account"||!k.private_key||!k.project_id)process.exit(1);console.log("project: "+k.project_id)' \$N 2>/dev/null || { rm -f \$N; echo "this is not a Firebase service-account key; nothing changed"; exit 1; }
+    chgrp $U \$N; chmod 640 \$N; mv \$N $CONF/fcm.json
+    grep -q '^FCM_SERVICE_ACCOUNT=' $CONF/env || echo "FCM_SERVICE_ACCOUNT=$CONF/fcm.json" >> $CONF/env
+    systemctl restart mehar-chat; sleep 3; curl -sf --retry 5 --retry-connrefused http://127.0.0.1:$PORT/health; echo; exec "\$0" check-push;;
   backup) exec runuser -u $U -- $APP/current/deploy/backup.sh;;
   *) exec runuser -u $U -- $NODE $APP/current/dist/cli.js "\$@";;
 esac

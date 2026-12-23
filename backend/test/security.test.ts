@@ -186,7 +186,8 @@ describe('push and logs', () => {
     await a.send(c, b, 'Raaz ki baat');
     await until(() => sent.length === 1);
     expect(sent[0]).toMatchObject({ url: '/v1/projects/mehar-chat/messages:send', auth: 'Bearer at' });
-    expect(JSON.parse(sent[0].body).message).toEqual({ token: 'token-of-bilal-phone-0001', data: { type: 'sync' }, android: { priority: 'HIGH', ttl: '2419200s', collapse_key: 'sync' } });
+    expect(JSON.parse(sent[0].body).message).toEqual({ token: 'token-of-bilal-phone-0001', data: { type: 'sync' }, android: { priority: 'HIGH', ttl: '2419200s' } });
+    const p = new Push(null as any, file, url); expect(await p.check()).toBe('ok'); mode = 403; expect(await p.check()).toContain('403'); mode = 200; sent.splice(1);
     await b.connect(); await b.sync(); await a.send(c, b, 'live'); await until(() => b.inbox.length === 2); await sleep(500);
     expect(sent.length).toBe(1);
     b.autoAck = false; await a.send(c, b, 'socket mara hua'); await until(() => sent.length === 2); // connected but not confirming

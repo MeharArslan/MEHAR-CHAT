@@ -29,6 +29,19 @@ export class Push {
     return this.token.value;
   }
 
+  /** Asks Google to check a message without sending it. The made-up address must be refused, but the key must not be. */
+  async check() {
+    if (!this.sa) return 'no push key is set';
+    try {
+      const r = await fetch(`${this.endpoint}/v1/projects/${this.sa.project_id}/messages:send`, {
+        method: 'POST', signal: AbortSignal.timeout(10_000), headers: { authorization: `Bearer ${await this.access()}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ validate_only: true, message: { token: 'not-a-phone', data: { type: 'sync' } } }),
+      });
+      if (r.ok || r.status === 400 || (r.status === 404 && (await r.text()).includes('UNREGISTERED'))) return 'ok';
+      return `Google refused the key (${r.status})`;
+    } catch (e) { return `Google refused the key or cannot be reached (${(e as Error).message})`; }
+  }
+
   async wake(deviceId: string) {
     if (!this.sa) return;
     const row = await this.db.one('SELECT token FROM device_tokens WHERE device_id = $1', [deviceId]);
@@ -39,7 +52,7 @@ export class Push {
         const r = await fetch(`${this.endpoint}/v1/projects/${this.sa.project_id}/messages:send`, {
           method: 'POST', signal: AbortSignal.timeout(10_000),
           headers: { authorization: `Bearer ${await this.access()}`, 'content-type': 'application/json' },
-          body: JSON.stringify({ message: { token: row.token, data: { type: 'sync' }, android: { priority: 'HIGH', ttl: '2419200s', collapse_key: 'sync' } } }),
+          body: JSON.stringify({ message: { token: row.token, data: { type: 'sync' }, android: { priority: 'HIGH', ttl: '2419200s' } } }), // no collapse_key: Google limits those to a few an hour per phone
         });
         if (r.ok) return;
         const body = await r.text();

@@ -55,7 +55,13 @@ object Push {
 class PushService : FirebaseMessagingService() {
     override fun onNewToken(token: String) { ChatRuntime.getOrNull()?.newPushToken(token) }
     /** The push holds no content. It only wakes the app, which fetches, decrypts and shows the notification itself. */
-    override fun onMessageReceived(message: RemoteMessage) { SyncWorker.start(this) }
+    override fun onMessageReceived(message: RemoteMessage) {
+        // Fetch right here, in the seconds Android grants: the sender gets the second tick at once. Android may hold a job back.
+        val r = ChatRuntime.getOrNull()?.takeIf { it.ready }?.let { rt -> kotlinx.coroutines.runBlocking { kotlinx.coroutines.withTimeoutOrNull(8_000) { rt.round() } } }
+        if (r !is FlushResult.Done) SyncWorker.start(this)
+    }
+    /** Too many waited while the phone was off. */
+    override fun onDeletedMessages() { SyncWorker.start(this) }
 }
 
 class Notifications(private val c: Context) {

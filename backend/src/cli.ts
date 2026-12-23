@@ -1,3 +1,4 @@
+import { Push } from './push.js';
 import { createWriteStream } from 'node:fs';
 import { mkdir, open, rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -18,6 +19,8 @@ const HELP = `mehar-chat admin (run on the VPS)
   inviter <phone> on|off               may invite people from inside the app
   special <phone> on|off               extra privacy switches only this person gets
   publish-app < app.apk                puts the APK behind the 'Install the app' button of invitations
+  set-push < key.json                  Firebase service-account key: notifications while the app is closed
+  check-push                           asks Google whether that key works
   crashes [n]                          crash reports people agreed to send
   users | devices <phone> | logs
   disable <phone> | enable <phone>
@@ -51,6 +54,9 @@ try {
     const f = await open(tmp), head = Buffer.alloc(4); const { size } = await f.stat(); await f.read(head, 0, 4, 0); await f.close();
     if (head.toString('latin1') !== 'PK\x03\x04' || size < 1_000_000) { await rm(tmp); throw new ApiError(400, 'this is not an APK file'); }
     await rename(tmp, join(dir, 'mehar-chat.apk')); console.log(`published, ${(size / 1e6).toFixed(1)} MB: open /app on the server address to check`);
+  } else if (cmd === 'check-push') {
+    const r = await new Push(db, cfg.FCM_SERVICE_ACCOUNT).check(); if (r !== 'ok') throw new Error(r);
+    console.log(`push works: Google accepts the key. Phones registered: ${(await db.rows('SELECT 1 FROM device_tokens')).length}`);
   } else if (cmd === 'crashes') {
     for (const c of await db.rows('SELECT * FROM crash_reports ORDER BY id DESC LIMIT $1', [Number(a) || 5])) console.log(`--- ${c.created_at.toISOString()} app ${c.app}, ${c.phone_model}, Android ${c.android}\n${c.trace}\n`);
   } else if (cmd === 'users') console.table(await admin.users());
