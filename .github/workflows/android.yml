@@ -140,7 +140,11 @@ jobs:
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: 17 }
       - uses: gradle/actions/setup-gradle@v4
-      - run: cd android && ./gradlew -q -Pmehar.serverUrl=http://10.0.2.2:4977 -Pmehar.abis=x86_64 :app:assembleDebug :app:assemblePerf
+      # First the optimised build with push, as people get it; then both builds without push, for the background connection.
+      - run: |
+          cd android; T="-q -Pmehar.serverUrl=http://10.0.2.2:4977 -Pmehar.abis=x86_64"; O=app/build/outputs/apk
+          ./gradlew $T :app:assemblePerf; cp $O/perf/*.apk /tmp/push.apk
+          ./gradlew $T -Pmehar.fcm.projectId= :app:assembleDebug :app:assemblePerf; mkdir -p $O/push; cp /tmp/push.apk $O/push/; ! cmp $O/push/push.apk $O/perf/*.apk
       - uses: actions/upload-artifact@v4
         with: { name: internal-test-apks, path: android/app/build/outputs/apk/, retention-days: 1 }
 
@@ -148,7 +152,7 @@ jobs:
     needs: test-apks
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    strategy: { fail-fast: false, matrix: { include: [{ api: 34, part: chat }, { api: 34, part: features }, { api: 29, part: chat }, { api: 36, part: features }] } }
+    strategy: { fail-fast: false, matrix: { include: [{ api: 34, part: chat }, { api: 34, part: features }, { api: 29, part: chat }, { api: 36, part: features }, { api: 34, part: push }] } }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -165,7 +169,7 @@ jobs:
         with:
           api-level: ${{ matrix.api }}
           arch: x86_64
-          target: ${{ matrix.api == 36 && 'google_apis' || 'default' }}
+          target: ${{ (matrix.api == 36 || matrix.part == 'push') && 'google_apis' || 'default' }}
           profile: pixel_5
           ram-size: 3072M
           disk-size: 7000M

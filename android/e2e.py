@@ -133,6 +133,24 @@ if PART == 'features':
                 start(p)
                 if find(n) and not find('Attach'): tap(find(n))
     print('ALL PASSED' if not failed else f'FAILED PARTS: {failed}'); sys.exit(bool(failed))
+if PART == 'push':
+    # B is the optimised build with the real Firebase identifiers. Google gives the address; the wake-up itself is imitated here,
+    # because the key that may send lives only on the owner's server.
+    end = time.time() + 90; q = "SELECT count(*) FROM device_tokens t JOIN devices d ON d.id = t.device_id JOIN users u ON u.id = d.user_id WHERE phone = '+923001110002'"
+    while time.time() < end and sql(q) != '1': time.sleep(3)
+    assert sql(q) == '1', 'no push address: ' + sh('sh', '-c', "adb logcat -d | grep -iE 'firebase|fcm|gms' | tail -30", check=False); no_crash('push start'); ok('Google gave this phone a push address and the server has it')
+    adb('pm', 'grant', A, 'android.permission.READ_CONTACTS'); start(A); tap(wait('New chat')); tap(still(lambda: wait('Bilal_Lahore'))); wait('Say salam'); send('pehla PUSH1'); ticked(); start(B); wait('PUSH1'); tap(wait('Ali')); wait('PUSH1'); time.sleep(2)
+    def notes(): return adb('dumpsys', 'notification', '--noredact')
+    assert 'Ready for new messages' not in notes(), 'still shows the background notice'; ok('no permanent notice in the notification panel')
+    sh('adb', 'root'); time.sleep(4); sh('adb', 'wait-for-device')
+    start(A); adb('input', 'keyevent', 'KEYCODE_HOME'); time.sleep(15); adb('am', 'kill', B); time.sleep(2); print('B process:', adb('pidof', B, check=False).strip() or 'closed')
+    assert not adb('pidof', B, check=False).strip(), 'B is still running'; chat(A, 'Bilal_Lahore'); send('band app PUSH2'); time.sleep(5)
+    assert find('Sent', True), 'expected one tick while closed: ' + str(words()); ok('closed app without a wake-up: one tick')
+    adb('am', 'broadcast', '-a', 'com.google.android.c2dm.intent.RECEIVE', '-n', B + '/com.google.firebase.iid.FirebaseInstanceIdReceiver', '--es', 'from', '838640691446', '--es', 'google.message_id', 'm1', '--es', 'type', 'sync')
+    end = time.time() + 25; t0 = time.time()
+    while time.time() < end and not find('Delivered', True): time.sleep(.5)
+    shot('push'); assert find('Delivered', True), 'no second tick after the wake-up: ' + str(words()); print(f'second tick after {time.time() - t0:.0f} s')
+    assert 'PUSH2' in notes(), 'no message notification'; assert 'Ready for new messages' not in notes(); no_crash('push'); ok('wake-up of a closed app: second tick and the message as a notification'); print('ALL PASSED'); sys.exit(0)
 adb('am', 'force-stop', A); start(A); tap(wait('New chat')); wait('Allow contacts'); tap(still(lambda: wait('Enter a number'))); write('Mobile number', '03009999999'); tap(still(lambda: wait('Start chat'))); wait('is not on MEHAR CHAT'); tap(wait('Cancel', exact=True))
 adb('pm', 'grant', A, 'android.permission.READ_CONTACTS'); start(A); 
 if not find('Search name'): tap(wait('New chat'))
