@@ -140,7 +140,7 @@ if PART == 'push':
     while time.time() < end and sql(q) != '1': time.sleep(3)
     assert sql(q) == '1', 'no push address: ' + sh('sh', '-c', "adb logcat -d | grep -iE 'firebase|fcm|gms' | tail -30", check=False); no_crash('push start'); ok('Google gave this phone a push address and the server has it')
     adb('pm', 'grant', A, 'android.permission.READ_CONTACTS'); start(A); tap(wait('New chat')); tap(still(lambda: wait('Bilal_Lahore'))); wait('Say salam'); send('pehla PUSH1'); ticked(); start(B); wait('PUSH1'); tap(wait('Ali')); wait('PUSH1'); time.sleep(2)
-    def notes(): return adb('dumpsys', 'notification', '--noredact')
+    def notes(): return ''.join(x for x in adb('dumpsys', 'notification', '--noredact').split('NotificationRecord(')[1:] if f'pkg={B} ' in x[:300]) # A has no push and keeps its notice
     assert 'Ready for new messages' not in notes(), 'still shows the background notice'; ok('no permanent notice in the notification panel')
     sh('adb', 'root'); time.sleep(4); sh('adb', 'wait-for-device')
     start(A); adb('input', 'keyevent', 'KEYCODE_HOME'); time.sleep(15); adb('am', 'kill', B); time.sleep(2); print('B process:', adb('pidof', B, check=False).strip() or 'closed')
