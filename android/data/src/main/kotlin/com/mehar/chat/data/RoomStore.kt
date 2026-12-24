@@ -41,6 +41,7 @@ class RoomStore(private val db: ChatDatabase, private val box: SecretBox, privat
         val row = messages.rowOf(message.id)
         if (row == null) messages.insert(message.toRow()) else messages.update(message.toRow(row))
     }
+    override suspend fun newest(chatId: String) = messages.from(chatId, Long.MAX_VALUE, 1).firstOrNull()?.toCore()
     override suspend fun newestSeq(chatId: String) = messages.newestSeq(chatId) ?: 0
     override suspend fun countAfter(chatId: String, seq: Long) = messages.countAfter(chatId, seq)
     override suspend fun clearMessages(chatId: String, upTo: Long): Message? {

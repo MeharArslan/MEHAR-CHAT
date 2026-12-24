@@ -52,3 +52,7 @@ Not tested: how long phone makers (Vivo, Xiaomi, Oppo, Samsung) let the backgrou
 # 0.5.2
 
 Server tests 50/50, engine tests against the real server 52/52, install test on a clean server: passed. **Emulator tests written but not run**: GitHub's free minutes were used up. Not yet seen on any screen: notification photo, hidden text, gray and blue voice dot, blocked view, and the update of the phone's database from 0.5.1.
+
+# 0.5.3
+
+A reaction is the last line in the chat list until the next message. Engine tests 54/54.

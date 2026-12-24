@@ -179,6 +179,19 @@ open class RealServerTest {
         assertEquals(204, http("DELETE")); a.engine.compose(c, "3"); a.ok(); b.engine.sync(); a.engine.sync(); assertEquals(listOf("1", "3"), b.texts(c).filter { it != "khud" }) // encryption goes on after the gap
         assertEquals(MessageState.SENT, a.store.message(id)!!.state); b.engine.retry(mine); b.ok(); a.engine.sync(); assertTrue("khud" in a.texts(c))
     }
+    @Test fun reactionIsTheLastLineOfTheChat() = real {
+        val a = person(); val b = person(); val c = a.chatWith(b); b.engine.refreshChats()
+        val id = a.engine.compose(c, "Bhai jan"); a.ok(); b.engine.sync(); val last = b.engine.compose(c, "ji"); b.ok(); a.engine.sync(); b.engine.markRead(c)
+        val line = { p: Phone -> kotlinx.coroutines.runBlocking { p.store.chat(c)!! } }
+        b.engine.react(id, "👍"); assertEquals("You reacted 👍 to \"Bhai jan\"", line(b).lastText); assertEquals(null, line(b).lastState); b.ok()
+        val unread = line(a).unread; a.engine.sync(); assertEquals("Reacted 👍 to \"Bhai jan\"", line(a).lastText); assertEquals(unread, line(a).unread)
+        a.engine.markRead(c); b.engine.sync(); assertTrue(line(b).lastText.startsWith("You reacted")) // a read receipt for the older message does not push it away
+        b.engine.react(id, "❤️"); assertTrue("❤️" in line(b).lastText); a.engine.edit(id, "Bhai"); assertEquals("Reacted 👍 to \"Bhai\"", line(a).lastText)
+        b.engine.react(id, ""); assertEquals("ji", line(b).lastText); assertEquals(MessageState.READ, line(b).lastState); assertEquals(last, line(b).lastMessageId); b.ok(); a.ok(); a.engine.sync(); assertEquals("ji", line(a).lastText)
+        a.engine.react(last, "🙏"); a.ok(); b.engine.sync(); assertEquals("Reacted 🙏 to \"ji\"", line(b).lastText)
+        b.engine.compose(c, "naya"); b.ok(); a.engine.sync(); assertEquals("naya", line(a).lastText); assertEquals("naya", line(b).lastText)
+        a.engine.react(id, "👍"); a.ok(); b.engine.sync(); a.engine.deleteForEveryone(id); b.engine.sync(); a.engine.sync(); assertEquals("naya", line(a).lastText); assertEquals("naya", line(b).lastText)
+    }
     @Test fun voiceIsMarkedPlayedOnBothPhones() = real {
         val a = person(); val b = person(); val c = a.chatWith(b); b.engine.refreshChats(); val id = a.engine.compose(c, "voice"); a.ok(); b.engine.sync()
         b.engine.markRead(c); a.engine.sync(); assertEquals(MessageState.READ, a.store.message(id)!!.state); assertEquals(false, a.store.message(id)!!.played) // seen is not heard

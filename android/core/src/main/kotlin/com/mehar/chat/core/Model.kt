@@ -54,6 +54,7 @@ data class Chat(
     val lastAt: Long = 0,
     val lastMine: Boolean = false,
     val lastState: MessageState? = null,
+    /** What the last line shows: a message, or a reaction as "r:who:message". */
     val lastMessageId: String? = null,
     val unread: Int = 0,
     val lastReadSeq: Long = 0,

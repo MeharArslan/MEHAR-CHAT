@@ -199,7 +199,7 @@ class ChatRuntime private constructor(private val context: Context, val config: 
     suspend fun deleteForMe(id: String) {
         val m = message(id) ?: return
         db.state().removeOutbox(id); db.messages().deleteForMe(id); media.remove(m.files.filter { db.messages().usesFile(it.id) == 0 })
-        db.chats().get(m.chatId)?.takeIf { it.lastMessageId == id }?.let { c -> val n = db.messages().from(m.chatId, Long.MAX_VALUE, 1).firstOrNull()?.toCore(); db.chats().save(c.copy(lastText = n?.let(::preview).orEmpty(), lastMine = n?.mine ?: false, lastState = n?.takeIf { it.mine }?.state?.ordinal, lastMessageId = n?.id)) }
+        db.chats().get(m.chatId)?.takeIf { it.lastMessageId == id || it.lastMessageId?.endsWith(":$id") == true }?.let { c -> val n = db.messages().from(m.chatId, Long.MAX_VALUE, 1).firstOrNull()?.toCore(); db.chats().save(c.copy(lastText = n?.let(::preview).orEmpty(), lastMine = n?.mine ?: false, lastState = n?.takeIf { it.mine }?.state?.ordinal, lastMessageId = n?.id)) }
     }
     suspend fun saveDraft(chatId: String, text: String) = db.chats().draft(chatId, text)
     /** [mark] also removes a mark the person set by hand, without opening the chat. */

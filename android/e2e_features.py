@@ -40,6 +40,7 @@ else:
 # --- emoji, reaction from the full list, removing it
 start(A); tap(still(lambda: wait('Emoji', exact=True))); wait('Search emoji'); time.sleep(2); tap(still(lambda: wait('Smileys'))); time.sleep(1); shot('emoji'); tap(still(lambda: wait('grinning face'))); time.sleep(.5); tap(still(lambda: wait('Send', exact=True))); start(B); wait('\U0001F600', 30); ok('emoji keyboard')
 start(A); b = still(lambda: wait('\U0001F600')); long(b); wait('Cancel selection'); shot('menu'); tap(wait('More emoji')); tap(still(lambda: wait('Search emoji'))); write('Type to search', 'rocket'); tap(still(lambda: wait('rocket', exact=False) if not find('\U0001F680') else find('\U0001F680'))); time.sleep(2); start(B); wait('\U0001F680', 30); shot('reaction'); ok('any emoji as reaction, seen by the other person')
+home(A); wait('You reacted \U0001F680 to'); shot('reactionlist'); home(B); wait('Reacted \U0001F680 to', 20); chat(B, 'Ali'); chat(A, 'Bilal'); ok('reaction is the last line in the chat list of both')
 start(A); tap(still(lambda: wait('\U0001F680'))); tap(still(lambda: wait('Tap to remove'))); time.sleep(2); start(B); time.sleep(2); assert not find('\U0001F680'); ok('own reaction removed on both sides')
 
 # --- press and hold anywhere on a message selects it

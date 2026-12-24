@@ -76,7 +76,7 @@ class ChatEngine(
         check(m.seq != null) { "not sent yet" }
         val changed = change(m); lastPending = maxOf(lastPending + 1, now())
         store.atomically {
-            store.saveMessage(changed); refreshPreview(changed)
+            store.saveMessage(changed); if (kind == "reaction" && text.isNotEmpty()) showReaction(changed, me, now()) else refreshPreview(changed)
             store.saveOutbox(OutboxItem(UUID.randomUUID().toString(), m.chatId, kind, targetId, Content(text), lastPending, undo = if (kind == "edit") m.text else m.reactions[me].orEmpty()))
         }
     }
@@ -335,13 +335,13 @@ class ChatEngine(
                         store.saveMessage(row)
                         var c = chat.copy(lastSeq = maxOf(chat.lastSeq, m.seq), archived = false, hidden = false)
                         if (!mine && m.seq > c.lastReadSeq) { c = c.copy(unread = c.unread + 1); fresh = row }
-                        store.saveChat(if (row.at >= c.lastAt) c.showing(row) else c)
+                        store.saveChat(if (row.at >= c.lastAt || c.lastMessageId?.startsWith("r:") == true) c.showing(row) else c)
                     }
                     // Checked here as well: the phone does not rely on the server for who may change a message.
                     "edit" -> if (content != null) store.message(m.targetId!!)?.let { t ->
                         if (t.senderId == m.senderId && !t.deleted) { val n = t.copy(text = content.text, edited = true); store.saveMessage(n); refreshPreview(n) }
                     }
-                    "reaction" -> if (content != null) store.message(m.targetId!!)?.let { t -> if (!t.deleted) store.saveMessage(t.reacted(m.senderId, content.text)) }
+                    "reaction" -> if (content != null) store.message(m.targetId!!)?.let { t -> if (!t.deleted) { val n = t.reacted(m.senderId, content.text); store.saveMessage(n); if (content.text.isNotEmpty()) showReaction(n, m.senderId, m.at) else refreshPreview(n) } }
                 }
             }
         }
@@ -471,7 +471,19 @@ class ChatEngine(
         store.saveMessage(n); refreshPreview(n)
     }
     private suspend fun Chat.readUpTo(seq: Long) = if (seq < lastReadSeq) this else copy(lastReadSeq = seq, unread = store.countAfter(id, seq))
-    private suspend fun refreshPreview(m: Message) { store.chat(m.chatId)?.let { if (it.lastMessageId == m.id) store.saveChat(it.showing(m)) } }
+    private suspend fun refreshPreview(m: Message) {
+        val c = store.chat(m.chatId) ?: return; val shown = c.lastMessageId ?: return
+        if (shown == m.id) store.saveChat(c.showing(m))
+        else if (shown.startsWith("r:") && shown.endsWith(":${m.id}")) {
+            // The reaction was changed, taken back or refused, or its message was changed or deleted.
+            val who = shown.removePrefix("r:").removeSuffix(":${m.id}")
+            store.saveChat(if (who in m.reactions) c.showingReaction(m, who, c.lastAt) else c.showing(store.newest(m.chatId)))
+        }
+    }
+    /** A reaction is the last line of the chat until the next message. It is not an unread message. */
+    private suspend fun showReaction(m: Message, who: String, at: Long) { store.chat(m.chatId)?.let { if (at >= it.lastAt || who == me) store.saveChat(it.showingReaction(m, who, maxOf(at, it.lastAt))) } }
+    private fun Chat.showingReaction(m: Message, who: String, at: Long) =
+        copy(lastText = (if (who == me) "You reacted " else "Reacted ") + m.reactions[who] + " to \"" + preview(m) + "\"", lastAt = at, lastMine = who == me, lastState = null, lastMessageId = "r:$who:${m.id}")
 }
 
 private fun Chat.showing(m: Message?) = if (m == null) copy(lastText = "", lastMine = false, lastState = null, lastMessageId = null)
