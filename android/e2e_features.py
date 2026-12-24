@@ -19,7 +19,15 @@ start(A); time.sleep(4); no_crash('other person sees the photo'); ok('the other 
 # --- a photo in the chat
 if not find('Attach'): tap(wait('Bilal'))
 tap(still(lambda: wait('Attach'))); tap(still(lambda: wait('Gallery'))); pick_photo(); wait('Send to Bilal', 30); shot('preview'); write('Add a caption', 'dekho PIC1'); tap(still(lambda: wait('Send', exact=True))); wait('PIC1', 30); ticked(); ok('photo encrypted, uploaded and sent')
-start(B); tap(wait('Ali')); wait('PIC1'); time.sleep(4); shot('photochat'); b = find('Photo', True) or find('Photo'); tap(b); wait('Save', 20); time.sleep(2); shot('viewer'); assert not find('cannot be opened'); back(); ok('photo downloaded, decrypted and opened full screen')
+start(B); tap(wait('Ali')); wait('PIC1'); time.sleep(4); shot('photochat'); b = find('Photo', True) or find('Photo'); tap(b); time.sleep(1); wait('Photo', 20); shot('viewer'); time.sleep(6); assert not find('Reply', True), 'buttons did not go: ' + str(words()); assert not find('cannot be opened'); shot('viewerbare')
+def bars(label):
+    # The buttons go by themselves; a slow emulator may need more than one tap to catch them.
+    for _ in range(8):
+        b = find(label, True)
+        if b: return b
+        tap([w // 2 - 5, h // 3, w // 2 + 5, h // 3 + 10])
+    shot('missing'); raise SystemExit(f'no {label}: ' + str(words()))
+tap(bars('Reply')); adb('input', 'text', 'VIEWREPLY'); tap(still(lambda: wait('Send', exact=True))); time.sleep(2); hide(); back() if not find('More options') else None; wait('VIEWREPLY', 20); ok('photo opened full screen, buttons go and come, answered from there')
 for f in os.listdir(os.environ['DATA_DIR'] + '/files'):
     x = open(os.environ['DATA_DIR'] + '/files/' + f, 'rb').read(4); assert x[:2] != b'\xff\xd8' and x[:4] != b'%PDF', 'readable file on the server'
 ok('the server holds only encrypted files')
@@ -99,15 +107,17 @@ b = [b2 for t, d, _, b2 in nodes() if 'Hisab bhej do' in t and b2[0] > w * .4][0
 assert px(4) == px(60) == px(w // 3), f'still highlighted: {px(4)} {px(60)} {px(w // 3)}'; ok('swipe to reply; the highlight goes away again')
 
 # --- photo from the chat list, and search inside a chat
+home(A); shot('chatlist'); tap(wait('Unread', exact=True)); time.sleep(1); tap(wait('All', exact=True)); tap(wait('Search', exact=True)); write('Search chats', 'Bilal'); wait('Bilal_Lahore'); shot('listsearch'); hide(); tap(wait('Close search')); ok('search field and filters in the chat list')
 home(A); b = wait('Bilal_Lahore'); tap([b[0] - 150, b[1], b[0] - 60, b[3] + 40] if not find('View photo') else find('View photo')); wait('Full screen'); shot('peek'); tap(still(lambda: wait('Full screen'))); time.sleep(3); shot('peekfull'); assert not find('No connection'); back(); ok('photo opened from the chat list')
 tap(wait('Bilal_Lahore')); tap(still(lambda: wait('More options'))); shot('chatmore'); tap(still(lambda: wait('Search in chat'))); write('Search messages', 'pehla'); wait('Salam pehla'); tap(still(lambda: [b2 for t, d, _, b2 in nodes() if 'Salam pehla' in t][-1])); wait('Salam pehla'); wait('More options'); ok('search inside a chat')
 
 # --- video
-sh('ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc=size=640x360:rate=25:duration=4', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=4', '-c:v', 'libx264', '-profile:v', 'baseline', '-pix_fmt', 'yuv420p', '-c:a', 'aac', 'v1.mp4'); sh('adb', 'push', 'v1.mp4', '/sdcard/Movies/v1.mp4'); adb('content', 'call', '--uri', 'content://media', '--method', 'scan_volume', '--arg', 'external_primary', check=False); time.sleep(2)
+sh('ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc=size=640x360:rate=25:duration=25', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=25', '-c:v', 'libx264', '-profile:v', 'baseline', '-pix_fmt', 'yuv420p', '-c:a', 'aac', 'v1.mp4'); sh('adb', 'push', 'v1.mp4', '/sdcard/Movies/v1.mp4'); adb('content', 'call', '--uri', 'content://media', '--method', 'scan_volume', '--arg', 'external_primary', check=False); time.sleep(2)
 start(A); tap(still(lambda: wait('Attach'))); tap(still(lambda: wait('Gallery'))); b = wait('Video taken on', 30); tap(still(lambda: b)); time.sleep(1)
 for x in ('Add (1)', 'Add', 'Done'):
     if find(x): tap(find(x)); break
-wait('Send to Bilal', 30); time.sleep(3); shot('videopreview'); assert not find('cannot be played'); tap(still(lambda: wait('Send', exact=True))); wait('Play video', 60); start(B); wait('Video', 60); tap(still(lambda: wait('Download', exact=True))); wait('Play video', 60); tap(wait('Play video')); tap(still(lambda: wait('Play', exact=True))); time.sleep(2); shot('video'); assert not find('cannot be played'); no_crash('video'); back(); ok('video sent, downloaded and played')
+wait('Send to Bilal', 30); time.sleep(3); shot('videopreview'); assert not find('cannot be played'); tap(still(lambda: wait('Send', exact=True))); wait('Play video', 60); start(B); wait('Video', 60); tap(still(lambda: wait('Download', exact=True))); wait('Play video', 60); tap(wait('Play video')); wait('Video playing', 15); shot('video'); assert not find('cannot be played'); time.sleep(5); assert find('Video playing') and not find('Reply', True), 'buttons did not go: ' + str(words()); shot('videobare'); tap(bars('Pause')); wait('Video stopped'); shot('videopaused'); ok('video starts by itself, buttons go and come back, pause works')
+adb('input', 'swipe', str(w // 6), str(h // 3), str(w * 5 // 6), str(h // 3), '250'); time.sleep(2); wait('Photo', 15); assert not find('Video playing'); shot('swiped'); adb('input', 'swipe', str(w * 5 // 6), str(h // 3), str(w // 6), str(h // 3), '250'); wait('Video playing', 15); no_crash('video'); back(); wait('More options'); ok('swipe to the photo and back; the video starts again')
 
 # --- audio file
 import struct, math; pcm = b''.join(struct.pack('<h', int(9000 * math.sin(i / 8))) for i in range(24000)); open('awaz.wav', 'wb').write(b'RIFF' + struct.pack('<I', 36 + len(pcm)) + b'WAVEfmt ' + struct.pack('<IHHIIHH', 16, 1, 1, 8000, 16000, 2, 16) + b'data' + struct.pack('<I', len(pcm)) + pcm)

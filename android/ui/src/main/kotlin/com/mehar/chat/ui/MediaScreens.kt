@@ -15,6 +15,10 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
@@ -37,6 +41,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -101,14 +106,23 @@ internal fun SendPreview(rt: ChatRuntime, first: List<Picked>, name: String, clo
 
 // ---------- looking ----------
 
-/** One finger moves, two fingers zoom, double tap toggles. */
+/** Two fingers zoom, double tap toggles, one finger moves a zoomed picture. At normal size a swipe is left to whatever is around it. */
 @Composable
-internal fun Zoomable(b: ImageBitmap, modifier: Modifier) {
-    var zoom by remember { mutableFloatStateOf(1f) }; var move by remember { mutableStateOf(Offset.Zero) }; var box by remember { mutableStateOf(IntSize.Zero) }
+internal fun Zoomable(b: ImageBitmap, modifier: Modifier, tap: () -> Unit = {}) {
+    var zoom by remember { mutableFloatStateOf(1f) }; var move by remember { mutableStateOf(Offset.Zero) }; var box by remember { mutableStateOf(IntSize.Zero) }; val once by rememberUpdatedState(tap)
     fun keep() { val x = box.width * (zoom - 1) / 2; val y = box.height * (zoom - 1) / 2; move = Offset(move.x.coerceIn(-x, x), move.y.coerceIn(-y, y)) }
     Image(b, "Photo", modifier.clipToBounds().onSizeChanged { box = it }
-        .pointerInput(Unit) { detectTapGestures(onDoubleTap = { zoom = if (zoom > 1.2f) 1f else 2.5f; keep() }) }
-        .pointerInput(Unit) { detectTransformGestures { _, pan, z, _ -> zoom = (zoom * z).coerceIn(1f, 6f); move += pan; keep() } }
+        .pointerInput(Unit) { detectTapGestures(onDoubleTap = { zoom = if (zoom > 1.2f) 1f else 2.5f; keep() }, onTap = { once() }) }
+        .pointerInput(Unit) {
+            awaitEachGesture {
+                awaitFirstDown(requireUnconsumed = false); var far = Offset.Zero; var mine = false
+                do {
+                    val e = awaitPointerEvent(); val two = e.changes.count { it.pressed } > 1; val pan = e.calculatePan(); far += pan
+                    if (two || zoom > 1f && far.getDistance() > viewConfiguration.touchSlop) mine = true
+                    if (mine) { zoom = (zoom * e.calculateZoom()).coerceIn(1f, 6f); move += pan; keep(); e.changes.forEach { if (it.positionChanged()) it.consume() } }
+                } while (e.changes.any { it.pressed })
+            }
+        }
         .graphicsLayer { scaleX = zoom; scaleY = zoom; translationX = move.x; translationY = move.y }, contentScale = ContentScale.Fit)
 }
 
@@ -131,24 +145,8 @@ internal fun Video(set: (MediaPlayer) -> Unit, modifier: Modifier) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton({ if (on) p.pause() else p.start(); on = !on }, enabled = ready) { Icon(if (on) MIcons.Pause else Icons.Filled.PlayArrow, if (on) "Pause" else "Play") }
             val length = if (ready) p.duration.coerceAtLeast(1) else 1
-            Slider(at.toFloat() / length, { at = (it * length).toInt(); p.seekTo(at) }, Modifier.weight(1f), enabled = ready); Text(duration(at.toLong()) + " / " + duration(length.toLong()), Modifier.padding(start = 8.dp), style = MaterialTheme.typography.labelMedium)
+            SeekLine(at.toFloat() / length, Modifier.weight(1f)) { if (ready) { at = (it * length).toInt(); p.seekTo(at) } }; Text(duration(at.toLong()) + " / " + duration(length.toLong()), Modifier.padding(start = 8.dp), style = MaterialTheme.typography.labelMedium)
         }
-    }
-}
-
-@Composable
-internal fun MediaViewer(rt: ChatRuntime, m: Message, f: FileRef, close: () -> Unit) {
-    val c = LocalContext.current; val scope = rememberSafeScope(rt); var problem by remember { mutableStateOf<String?>(null) }
-    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(f.mime)) { to -> if (to != null) scope.launch { problem = attempt { rt.media.saveTo(f, to) } ?: "Saved" } }
-    DarkPage(if (m.mine) "You, " + listTime(m.at) else listTime(m.at), close, {
-        IconButton({ rt.appLock.expectReturn = true; save.launch(f.name) }) { Icon(MIcons.Download, "Save") }
-        IconButton({ scope.launch { problem = attempt { openElsewhere(c, rt, f, true) } } }) { Icon(Icons.Filled.Share, "Share") }
-    }) {
-        Box(Modifier.weight(1f).fillMaxWidth(), Alignment.Center) {
-            if (f.kind == FileKind.VIDEO) Video({ it.setDataSource(rt.media.source(f)) }, Modifier.fillMaxSize())
-            else { val b by produceState<Pair<Boolean, ImageBitmap?>>(false to null) { value = true to rt.media.image(f, 2400)?.asImageBitmap() }; b.second?.let { Zoomable(it, Modifier.fillMaxSize()) } ?: if (b.first) Text("This photo cannot be opened.") else CircularProgressIndicator() }
-        }
-        problem?.let { Text(it, Modifier.padding(16.dp)) }; if (m.text.isNotEmpty()) Text(m.text, Modifier.padding(16.dp))
     }
 }
 

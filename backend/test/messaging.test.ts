@@ -196,6 +196,12 @@ describe('message actions', () => {
     await w.db.rows(`UPDATE messages SET created_at = now() - interval '5 days'`);
     expect((await a.call('POST', '/v1/messages', await a.build(c, b, {}, { kind: 'edit', targetId: m.id }))).body.error).toBe('edit_window_closed');
     expect((await a.call('DELETE', `/v1/messages/${m.id}`)).body.error).toBe('delete_window_closed');
+    const at = (min: number) => w.db.rows(`UPDATE messages SET created_at = now() - $1 * interval '1 minute'`, [min]);
+    await at(31); expect((await a.call('DELETE', `/v1/messages/${m.id}`)).body.error).toBe('delete_window_closed');
+    // The owner's account has no limit, but only for its own messages.
+    await w.db.rows('UPDATE users SET special_privacy = true WHERE id = $1', [b.userId]); expect((await b.call('DELETE', `/v1/messages/${m.id}`)).status).toBe(404);
+    await w.db.rows('UPDATE users SET special_privacy = true WHERE id = $1', [a.userId]); await at(9999); expect((await a.call('DELETE', `/v1/messages/${m.id}`)).status).toBe(204);
+    const n = await a.send(c, b, 'y'); await w.db.rows('UPDATE users SET special_privacy = false'); await at(29); expect((await a.call('DELETE', `/v1/messages/${n.id}`)).status).toBe(204);
   });
   it('pin, mute, archive, clear, unread and paging belong to one person only', async () => {
     for (let i = 0; i < 7; i++) await a.send(c, b, `${i}`);

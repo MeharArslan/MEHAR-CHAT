@@ -180,8 +180,8 @@ export class Messages {
   async deleteForEveryone(p: Principal, id: string) {
     await this.db.tx(async (t) => {
       const m = await t.one(
-        `SELECT conversation_id, deleted_at, withheld, created_at > now() - $3 * interval '1 hour' AS ok FROM messages WHERE id = $1 AND sender_id = $2 AND kind = 'message' FOR UPDATE`,
-        [id, p.userId, this.cfg.DELETE_WINDOW_HOURS]);
+        `SELECT conversation_id, deleted_at, withheld, created_at > now() - $3 * interval '1 minute' OR (SELECT special_privacy FROM users WHERE id = $2) AS ok FROM messages WHERE id = $1 AND sender_id = $2 AND kind = 'message' FOR UPDATE`,
+        [id, p.userId, this.cfg.DELETE_WINDOW_MINUTES]);
       if (!m) throw new ApiError(404, 'message_not_found');
       if (m.deleted_at) return;
       if (!m.ok) throw new ApiError(403, 'delete_window_closed');

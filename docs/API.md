@@ -99,4 +99,4 @@ An inviter is chosen on the server: `mehar-chat inviter <phone> on|off`.
 | `typing_start` | also `what`: `text` or `audio`; only reaches people who may see "online" |
 
 | `POST /v1/receipts/played` | `messageIds[]`: voice messages listened to. The sender gets `message_played`; nothing happens while either side has read receipts off |
-**Deleting.** "For everyone" works for 60 hours after sending (`DELETE_WINDOW_HOURS`), only for one's own messages. "Delete chat" clears only the caller's side.
+**Deleting.** "For everyone" works for 30 minutes after sending (`DELETE_WINDOW_MINUTES`), only for one's own messages. Accounts with `special` have no limit. "Delete chat" clears only the caller's side.

@@ -180,6 +180,8 @@ class ChatRuntime private constructor(private val context: Context, val config: 
     suspend fun send(chatId: String, text: String, replyTo: String? = null, files: List<FileRef> = emptyList(), place: Place? = null) { awaitEngine()?.compose(chatId, text, replyTo, files, place = place); push() }
     suspend fun forward(ids: List<String>, chats: List<String>) { val e = awaitEngine() ?: return; for (c in chats) for (id in ids) e.forward(id, c); push() }
     suspend fun message(id: String): Message? = db.messages().get(id)?.toCore()
+    /** Messages with files around [m], oldest first, for swiping through them. */
+    suspend fun pictures(m: Message): List<Message> = (db.messages().filesBefore(m.chatId, m.sortKey, 300).reversed() + db.messages().filesAfter(m.chatId, m.sortKey, 300)).map { it.toCore() }
     /** Small things load by themselves; video and documents wait for a tap. */
     fun autoLoad(f: FileRef) {
         if (media.has(f) || f.local || f.id in media.failed.value || f.id in media.progress.value || f.kind == FileKind.VIDEO || f.kind == FileKind.DOCUMENT || f.kind == FileKind.AUDIO) return
@@ -199,7 +201,7 @@ class ChatRuntime private constructor(private val context: Context, val config: 
     suspend fun deleteForMe(id: String) {
         val m = message(id) ?: return
         db.state().removeOutbox(id); db.messages().deleteForMe(id); media.remove(m.files.filter { db.messages().usesFile(it.id) == 0 })
-        db.chats().get(m.chatId)?.takeIf { it.lastMessageId == id || it.lastMessageId?.endsWith(":$id") == true }?.let { c -> val n = db.messages().from(m.chatId, Long.MAX_VALUE, 1).firstOrNull()?.toCore(); db.chats().save(c.copy(lastText = n?.let(::preview).orEmpty(), lastMine = n?.mine ?: false, lastState = n?.takeIf { it.mine }?.state?.ordinal, lastMessageId = n?.id)) }
+        db.chats().get(m.chatId)?.takeIf { it.lastMessageId == id || it.lastMessageId?.endsWith(":$id") == true }?.let { c -> val n = db.messages().from(m.chatId, Long.MAX_VALUE, 1).firstOrNull()?.toCore(); db.chats().save(c.copy(lastText = n?.let(::preview).orEmpty(), lastMine = n?.mine ?: false, lastState = n?.takeIf { it.mine && !it.deleted }?.state?.ordinal, lastMessageId = n?.id)) }
     }
     suspend fun saveDraft(chatId: String, text: String) = db.chats().draft(chatId, text)
     /** [mark] also removes a mark the person set by hand, without opening the chat. */

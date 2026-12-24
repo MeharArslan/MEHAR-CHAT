@@ -8,10 +8,11 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
@@ -19,6 +20,9 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -79,26 +83,39 @@ private fun Home(rt: ChatRuntime, openPage: String?, theme: ThemeChoice, setThem
     if (new) { NewChatScreen(rt, { new = false }) { new = false; open(it) }; return }
     page?.let { p -> SettingsPage(rt, p, { page = it }, { page = null; open(it) }) { page = if (p == "blocked") "privacy" else null }; return }
     val chats by remember(archived) { rt.chats(archived) }.collectAsStateWithLifecycle(null)
+    var onlyUnread by rememberSaveable { mutableStateOf(false) }; val stored by remember { rt.chats(true) }.collectAsStateWithLifecycle(emptyList())
     var hits by remember { mutableStateOf<List<MessageRow>>(emptyList()) }
     LaunchedEffect(query) { val q = query; hits = if (q.isNullOrBlank()) emptyList() else { delay(200); rt.search(q) } }
     BackHandler(tab != 0 || archived || query != null) { when { query != null -> query = null; archived -> archived = false; else -> tab = 0 } }
     Scaffold(
         topBar = {
-            TopAppBar(title = {
-                val q = query
-                if (q != null && tab == 0) TextField(q, { query = it }, Modifier.fillMaxWidth(), placeholder = { Text("Search chats and messages") }, singleLine = true)
-                else Text(if (tab == 1) "Settings" else if (archived) "Archived" else "MEHAR CHAT", fontWeight = FontWeight.SemiBold)
-            }, actions = { if (tab == 0 && query == null) IconButton({ query = "" }) { Icon(Icons.Filled.Search, "Search") } })
+            val q = query
+            if (q != null && tab == 0) TopAppBar({
+                val focus = remember { FocusRequester() }; LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+                TextField(q, { query = it }, Modifier.fillMaxWidth().focusRequester(focus), placeholder = { Text("Search chats and messages") }, singleLine = true, colors = TextFieldDefaults.colors(focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent, focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent))
+            }, navigationIcon = { IconButton({ query = null }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Close search") } }, actions = { if (q.isNotEmpty()) IconButton({ query = "" }) { Icon(Icons.Filled.Close, "Clear") } })
+            else TopAppBar({ Text(if (tab == 1) "Settings" else if (archived) "Archived" else "MEHAR CHAT", fontWeight = FontWeight.Bold) }, navigationIcon = { if (tab == 0 && archived) IconButton({ archived = false }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } })
         },
         // Calls is reserved for a future upgrade and is not shown until it works.
-        bottomBar = { NavigationBar { NavigationBarItem(tab == 0, { tab = 0 }, { Icon(Icons.Filled.Email, null) }, label = { Text("Chats") }); NavigationBarItem(tab == 1, { tab = 1 }, { BadgedBox({ if (asked > 0) Badge() }) { Icon(Icons.Filled.Settings, null) } }, label = { Text("Settings") }) } },
-        floatingActionButton = { if (tab == 0 && !archived && query == null) FloatingActionButton({ new = true }) { Icon(Icons.Filled.Add, "New chat") } },
+        bottomBar = { NavigationBar { NavigationBarItem(tab == 0, { tab = 0 }, { Icon(MIcons.Chats, null) }, label = { Text("Chats") }); NavigationBarItem(tab == 1, { tab = 1 }, { BadgedBox({ if (asked > 0) Badge() }) { Icon(Icons.Filled.Settings, null) } }, label = { Text("Settings") }) } },
+        floatingActionButton = { if (tab == 0 && !archived && query == null) FloatingActionButton({ new = true }) { Icon(MIcons.NewChat, "New chat") } },
     ) { pad ->
         Box(Modifier.padding(pad).fillMaxSize()) {
             if (tab == 1) SettingsTab(rt, theme, setTheme) { page = it }
             else {
-                val all = chats; val q = query.orEmpty(); val shown = all.orEmpty().filter { q.isBlank() || it.name.contains(q, true) }
+                val all = chats; val q = query.orEmpty(); val shown = all.orEmpty().filter { if (q.isNotBlank()) it.name.contains(q, true) else archived || query != null || !onlyUnread || it.unread > 0 || it.markedUnread }
                 LazyColumn(Modifier.fillMaxSize()) {
+                    if (!archived && query == null) item("search") {
+                        Column(Modifier.padding(horizontal = 12.dp)) {
+                            Surface({ query = "" }, Modifier.fillMaxWidth().padding(vertical = 6.dp).height(52.dp), shape = RoundedCornerShape(26.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                                Row(Modifier.padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) { Icon(Icons.Filled.Search, null, tint = MaterialTheme.colorScheme.onSurfaceVariant); Spacer(Modifier.width(14.dp)); Text("Search", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyLarge) }
+                            }
+                            Row(Modifier.padding(vertical = 4.dp), Arrangement.spacedBy(8.dp)) {
+                                @Composable fun chip(label: String, on: Boolean, set: () -> Unit) = FilterChip(on, set, { Text(label) }, shape = RoundedCornerShape(18.dp))
+                                chip("All", !onlyUnread) { onlyUnread = false }; chip("Unread", onlyUnread) { onlyUnread = true }
+                            }
+                        }
+                    }
                     if (!archived && q.isBlank() && askBackground) item("battery") {
                         Surface(Modifier.fillMaxWidth().padding(12.dp), shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.secondaryContainer) {
                             Column(Modifier.padding(16.dp, 12.dp, 8.dp, 4.dp)) {
@@ -107,13 +124,13 @@ private fun Home(rt: ChatRuntime, openPage: String?, theme: ThemeChoice, setThem
                             }
                         }
                     }
-                    if (!archived && q.isBlank()) item("archive") { ListItem({ Text("Archived", color = MaterialTheme.colorScheme.primary) }, Modifier.clickable { archived = true }) }
+                    if (!archived && query == null && stored.isNotEmpty()) item("archive") { ListItem({ Text("Archived", fontWeight = FontWeight.SemiBold) }, Modifier.clickable { archived = true }, leadingContent = { Icon(MIcons.Archive, null, Modifier.padding(horizontal = 12.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) }, trailingContent = { Text("${stored.size}") }) }
                     items(shown, { it.id }, { "chat" }) { c -> ChatItem(c, rt, typingNow(typing[c.id]), open) }
                     if (hits.isNotEmpty()) item("h") { Text("Messages", Modifier.padding(16.dp, 12.dp), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary) }
                     items(hits, { it.row }, { "hit" }) { m -> ListItem({ Text(all.orEmpty().firstOrNull { it.id == m.chatId }?.name ?: "Chat") }, Modifier.clickable { open(m.chatId) }, supportingContent = { Text(m.text, maxLines = 2, overflow = TextOverflow.Ellipsis) }, trailingContent = { Text(listTime(m.at)) }) }
                 }
                 // After the list, so that screen readers can reach it.
-                if (all != null && shown.isEmpty() && hits.isEmpty()) Text(if (q.isNotBlank()) "Nothing found" else if (archived) "No archived chats" else "No chats yet. Tap + to start one.", Modifier.align(Alignment.Center), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (all != null && shown.isEmpty() && hits.isEmpty()) Text(if (q.isNotBlank()) "Nothing found" else if (archived) "No archived chats" else if (onlyUnread && query == null) "No unread chats" else "No chats yet. Tap + to start one.", Modifier.align(Alignment.Center), color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }

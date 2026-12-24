@@ -110,7 +110,7 @@ fun ChatScreen(rt: ChatRuntime, chatId: String, me: String, back: () -> Unit) {
     // Full-screen pages lie over the chat, which stays where it was.
     if (preview.isNotEmpty()) { SendPreview(rt, preview, name, { preview = emptyList() }) { files, caption -> val r = reply?.id; reply = null; preview = emptyList(); startAt = null; act { files.forEachIndexed { i, f -> rt.send(chatId, if (i == 0) caption else "", if (i == 0) r else null, listOf(f)) } } }; return }
     if (place) { PlacePicker(rt, { place = false }) { p -> place = false; startAt = null; val r = reply?.id; reply = null; act { rt.send(chatId, "", r, place = p) } }; return }
-    viewer?.let { (m, f) -> MediaViewer(rt, m, f) { viewer = null }; return }
+    viewer?.let { (m, f) -> MediaViewer(rt, chatId, name, me, c != null && !c.blocked, m, f, { viewer = null; jump(it) }, { viewer = null; forward = listOf(it.id) }) { viewer = null }; return }
     if (photo && c?.avatar != null) { PhotoViewer(rt, name, c.peerId, c.avatar!!) { photo = false }; return }
     if (search) { ChatSearch(rt, chatId, name, { search = false }) { search = false; jump(it) }; return }
     if (forward.isNotEmpty()) { ForwardScreen(rt, forward, { forward = emptyList() }) { n -> forward = emptyList(); marked = emptyList(); say(if (n == 1) "Forwarded" else "Forwarded to $n chats") }; return }
@@ -227,17 +227,17 @@ fun ChatScreen(rt: ChatRuntime, chatId: String, me: String, back: () -> Unit) {
         })
     }
     if (delete.isNotEmpty()) {
-        val l = delete; val all = l.all { it.mine && !it.deleted }
+        val l = delete; val own = l.all { it.mine && !it.deleted }; val my by rt.me.collectAsStateWithLifecycle(); val all = own && (my?.special == true || l.all { System.currentTimeMillis() - it.at < DELETE_WINDOW })
         AlertDialog({ delete = emptyList() }, {
             Column(horizontalAlignment = Alignment.End) {
                 if (all) TextButton({ delete = emptyList(); marked = emptyList(); scope.launch {
-                    val p = try { l.forEach { rt.deleteForEveryone(it.id) }; null } catch (_: IOException) { "No internet. The message was not deleted." } catch (_: SignedOut) { "Signed out." } catch (_: ApiException) { "Older than 60 hours: this can only be deleted for you." }
+                    val p = try { l.forEach { rt.deleteForEveryone(it.id) }; null } catch (_: IOException) { "No internet. The message was not deleted." } catch (_: SignedOut) { "Signed out." } catch (_: ApiException) { "Older than 30 minutes: this can only be deleted for you." }
                     p?.let { snack.showSnackbar(it) }
                 } }) { Text("Delete for everyone") }
                 TextButton({ delete = emptyList(); marked = emptyList(); act { l.forEach { rt.deleteForMe(it.id) } } }) { Text("Delete for me") }
                 TextButton({ delete = emptyList() }) { Text("Cancel") }
             }
-        }, title = { Text(if (l.size == 1) "Delete message?" else "Delete ${l.size} messages?") }, text = { Text(if (all) "\"For everyone\" also removes it from $name's phone. It works for 60 hours after sending." else "It is removed from this phone only.") })
+        }, title = { Text(if (l.size == 1) "Delete message?" else "Delete ${l.size} messages?") }, text = { Text(if (all) "\"For everyone\" also removes it from $name's phone." + (if (my?.special == true) "" else " It works for 30 minutes after sending.") else if (own) "It was sent more than 30 minutes ago, so it can only be removed from this phone." else "It is removed from this phone only.") })
     }
 }
 

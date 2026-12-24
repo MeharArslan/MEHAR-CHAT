@@ -487,5 +487,5 @@ class ChatEngine(
 }
 
 private fun Chat.showing(m: Message?) = if (m == null) copy(lastText = "", lastMine = false, lastState = null, lastMessageId = null)
-    else copy(lastText = preview(m), lastAt = m.at, lastMine = m.mine, lastState = if (m.mine) m.state else null, lastMessageId = m.id)
+    else copy(lastText = preview(m), lastAt = m.at, lastMine = m.mine, lastState = if (m.mine && !m.deleted) m.state else null, lastMessageId = m.id)
 private fun Message.reacted(who: String, emoji: String) = copy(reactions = if (emoji.isEmpty()) reactions - who else reactions + (who to emoji))

@@ -56,3 +56,7 @@ Server tests 50/50, engine tests against the real server 52/52, install test on 
 # 0.5.3
 
 A reaction is the last line in the chat list until the next message. Engine tests 54/54.
+
+# 0.5.3 (more)
+
+Full-screen viewer for photos and videos (swipe, start by itself, buttons that go), search field and filter in the chat list, 30 minutes for deleting for everyone (no limit for the owner account).

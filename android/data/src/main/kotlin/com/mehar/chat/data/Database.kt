@@ -64,6 +64,8 @@ interface MessageDao {
     @Query("SELECT * FROM messages WHERE chatId = :chat AND NOT mine AND NOT deleted AND sortKey > :read AND sortKey < 1125899906842624 ORDER BY sortKey DESC LIMIT :n") suspend fun unread(chat: String, read: Long, n: Int): List<MessageRow>
     @Query("SELECT seq FROM messages WHERE chatId = :chat AND seq IS NOT NULL AND sortKey < 1125899906842624 ORDER BY sortKey DESC LIMIT 1") suspend fun newestSeq(chat: String): Long?
     @Query("SELECT COUNT(*) FROM messages WHERE chatId = :chat AND sortKey > :seq AND sortKey < 1125899906842624 AND NOT mine") suspend fun countAfter(chat: String, seq: Long): Int
+    @Query("SELECT * FROM messages WHERE chatId = :chat AND files != '' AND NOT deleted AND sortKey <= :key ORDER BY sortKey DESC LIMIT :n") suspend fun filesBefore(chat: String, key: Long, n: Int): List<MessageRow>
+    @Query("SELECT * FROM messages WHERE chatId = :chat AND files != '' AND NOT deleted AND sortKey > :key ORDER BY sortKey LIMIT :n") suspend fun filesAfter(chat: String, key: Long, n: Int): List<MessageRow>
     @Query("SELECT files FROM messages WHERE chatId = :chat AND files != '' AND seq <= :upTo") suspend fun filesUpTo(chat: String, upTo: Long): List<String>
     @Query("SELECT COUNT(*) FROM messages WHERE files LIKE '%' || :id || '%'") suspend fun usesFile(id: String): Int
     @Query("DELETE FROM messages WHERE chatId = :chat AND seq <= :upTo") suspend fun clear(chat: String, upTo: Long)

@@ -79,10 +79,12 @@ data class Chat(
     val hidden: Boolean = false,
 )
 
+/** How long everybody may delete a message for both sides. The server decides; the owner's account has no limit. */
+const val DELETE_WINDOW = 30 * 60_000L
 const val PENDING_SORT_BASE = 1L shl 50
 
 fun preview(m: Message) = when {
-    m.deleted -> "Message deleted"
+    m.deleted -> if (m.mine) "You deleted this message" else "This message was deleted"
     m.unreadable -> "Message could not be decrypted"
     m.text.isNotEmpty() && m.files.isEmpty() -> m.text.take(120)
     m.place != null -> "📍 Location"

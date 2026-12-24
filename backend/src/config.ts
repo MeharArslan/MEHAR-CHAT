@@ -17,7 +17,7 @@ const schema = z.object({
   EVENT_RETENTION_DAYS: z.coerce.number().default(60),
   AUDIT_RETENTION_DAYS: z.coerce.number().default(180),
   EDIT_WINDOW_MIN: z.coerce.number().default(15),
-  DELETE_WINDOW_HOURS: z.coerce.number().default(60),
+  DELETE_WINDOW_MINUTES: z.coerce.number().default(30),
   CONTACT_LOOKUPS_PER_DAY: z.coerce.number().default(10000),
   PUSH_FALLBACK_MS: z.coerce.number().default(5000),
   FCM_SERVICE_ACCOUNT: z.string().optional(), // path to the JSON file, kept outside the repo
