@@ -60,3 +60,5 @@ A reaction is the last line in the chat list until the next message. Engine test
 # 0.5.3 (more)
 
 Full-screen viewer for photos and videos (swipe, start by itself, buttons that go), search field and filter in the chat list, 30 minutes for deleting for everyone (no limit for the owner account).
+
+Emulator tests of 0.5.3: Android 10 (chat), 16 (push, features) in several runs of the same day; the update of the database from 0.5.1 kept all messages.
