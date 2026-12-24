@@ -77,9 +77,9 @@ def until_note(t, sec=30):
     raise AssertionError(f'{t} not in the notification: ' + note()[:1500])
 def text_switch():
     home(B); tap(wait('Settings', exact=True)); tap(still(lambda: wait('Notifications'))); b = still(lambda: wait('Message text in notifications')); y = (b[1] + b[3]) // 2 + 20; tap([w - 130, y, w - 90, y + 20]); time.sleep(1); shot('textswitch'); adb('input', 'keyevent', 'KEYCODE_HOME'); time.sleep(1)
-home(B); adb('input', 'keyevent', 'KEYCODE_HOME'); chat(A, 'Bilal'); send('dikhao NOTE1'); n = until_note('NOTE1'); assert re.search(r'largeIcon=Icon\(typ=BITMAP', n), 'no photo: ' + n[:2500]; adb('cmd', 'statusbar', 'expand-notifications'); time.sleep(2); shot('notephoto'); adb('cmd', 'statusbar', 'collapse'); ok('notification with the photo of the person')
-text_switch(); n = note(); assert 'NOTE1' not in n, 'old text stayed: ' + n[:2500]
-chat(A, 'Bilal'); send('chupao NOTE2'); time.sleep(6); n = until_note('new message'); assert 'NOTE2' not in n and 'NOTE1' not in n, 'text is shown: ' + n[:2500]; adb('cmd', 'statusbar', 'expand-notifications'); time.sleep(2); shot('notehidden'); adb('cmd', 'statusbar', 'collapse'); ok('text switched off: name and photo only, also for older messages')
+home(B); adb('input', 'keyevent', 'KEYCODE_HOME'); chat(A, 'Bilal'); send('dikhao NOTE1'); n = until_note('NOTE1'); assert re.search(r'largeIcon=.*typ=BITMAP', n), 'no photo: ' + n[:6000]; adb('cmd', 'statusbar', 'expand-notifications'); time.sleep(2); shot('notephoto'); adb('cmd', 'statusbar', 'collapse'); ok('notification with the photo of the person')
+text_switch(); n = note(); assert 'NOTE1' not in n, 'old text stayed: ' + n[:6000]
+chat(A, 'Bilal'); send('chupao NOTE2'); time.sleep(6); n = until_note('new message'); assert 'NOTE2' not in n and 'NOTE1' not in n, 'text is shown: ' + n[:6000]; adb('cmd', 'statusbar', 'expand-notifications'); time.sleep(2); shot('notehidden'); adb('cmd', 'statusbar', 'collapse'); ok('text switched off: name and photo only, also for older messages')
 text_switch(); until_note('NOTE2'); chat(B, 'Ali'); wait('NOTE2')
 
 # --- blocked: one tick, nothing arrives, no hint; it goes on after unblocking

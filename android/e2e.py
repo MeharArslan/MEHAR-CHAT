@@ -89,7 +89,7 @@ def scroll_to(s):
         adb('input', 'swipe', str(w // 2), str(h * 3 // 4), str(w // 2), str(h // 3), '300'); time.sleep(.8)
     return wait(s, 2)
 
-w, h = map(int, re.search(r'(\d+)x(\d+)', adb('wm', 'size')).groups()); adb('settings', 'put', 'secure', 'show_ime_with_hard_keyboard', '0'); adb('settings', 'put', 'global', 'hide_error_dialogs', '1') # the slow emulator's own launcher; the app's crashes are read from the log
+w, h = map(int, re.search(r'(\d+)x(\d+)', adb('wm', 'size')).groups()); adb('settings', 'put', 'secure', 'show_ime_with_hard_keyboard', '0'); adb('settings', 'put', 'global', 'hide_error_dialogs', '1'); adb('settings', 'put', 'secure', 'immersive_mode_confirmations', 'confirmed') # the slow emulator's own launcher; the app's crashes are read from the log
 import shutil, uuid
 PART = os.environ.get('E2E_PART', 'chat')
 ca, cb = person('+923001110001', 'Ali'), person('+923001110002', 'Bilal')

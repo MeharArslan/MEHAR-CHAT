@@ -100,5 +100,5 @@ class LiveSocket(private val baseUrl: String, private val api: Api, private val 
     fun typing(chatId: String, on: Boolean, audio: Boolean = false) { socket?.emit(if (on) "typing_start" else "typing_stop", JSONObject().put("conversationId", chatId).put("what", if (audio) "audio" else "text")) }
 
     private class Closed(val renew: Boolean)
-    private companion object { val EVENTS = listOf("receive_message", "message_delivered", "message_read", "message_deleted", "conversation_update", "devices_changed", "typing_start", "typing_stop", "user_online", "user_offline", "code_requested") }
+    private companion object { val EVENTS = listOf("receive_message", "message_delivered", "message_read", "message_played", "message_deleted", "conversation_update", "devices_changed", "typing_start", "typing_stop", "user_online", "user_offline", "code_requested") }
 }
