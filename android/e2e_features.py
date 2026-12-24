@@ -80,7 +80,7 @@ def text_switch():
 home(B); adb('input', 'keyevent', 'KEYCODE_HOME'); chat(A, 'Bilal'); send('dikhao NOTE1'); n = until_note('NOTE1'); assert re.search(r'largeIcon=.*typ=BITMAP', n), 'no photo: ' + n[:6000]; adb('cmd', 'statusbar', 'expand-notifications'); time.sleep(2); shot('notephoto'); adb('cmd', 'statusbar', 'collapse'); ok('notification with the photo of the person')
 text_switch(); n = note(); assert 'NOTE1' not in n, 'old text stayed: ' + n[:6000]
 chat(A, 'Bilal'); send('chupao NOTE2'); time.sleep(6); n = until_note('new message'); assert 'NOTE2' not in n and 'NOTE1' not in n, 'text is shown: ' + n[:6000]; adb('cmd', 'statusbar', 'expand-notifications'); time.sleep(2); shot('notehidden'); adb('cmd', 'statusbar', 'collapse'); ok('text switched off: name and photo only, also for older messages')
-text_switch(); until_note('NOTE2'); chat(B, 'Ali'); wait('NOTE2')
+text_switch(); until_note('NOTE2'); assert 'shortcut=null' not in note().split('publicVersion')[0], 'not a conversation'; adb('am', 'force-stop', B); chat(B, 'Ali'); wait('NOTE2')
 
 # --- blocked: one tick, nothing arrives, no hint; it goes on after unblocking
 chat(A, 'Bilal'); tap(still(lambda: wait('Bilal_Lahore'))); tap(scroll_to('Block Bilal')); tap(still(lambda: wait('Block', exact=True))); wait('You blocked Bilal_Lahore'); wait('Tap to unblock'); assert not find('Hold to record'), 'can still write'; shot('blocked')
@@ -116,8 +116,16 @@ sh('ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc=size=640x360:rat
 start(A); tap(still(lambda: wait('Attach'))); tap(still(lambda: wait('Gallery'))); b = wait('Video taken on', 30); tap(still(lambda: b)); time.sleep(1)
 for x in ('Add (1)', 'Add', 'Done'):
     if find(x): tap(find(x)); break
-wait('Send to Bilal', 30); time.sleep(3); shot('videopreview'); assert not find('cannot be played'); tap(still(lambda: wait('Send', exact=True))); wait('Play video', 60); start(B); wait('Video', 60); tap(still(lambda: wait('Download', exact=True))); wait('Play video', 60); tap(wait('Play video')); wait('Video playing', 15); shot('video'); assert not find('cannot be played'); time.sleep(5); assert find('Video playing') and not find('Reply', True), 'buttons did not go: ' + str(words()); shot('videobare'); tap(bars('Pause')); wait('Video stopped'); shot('videopaused'); ok('video starts by itself, buttons go and come back, pause works')
-adb('input', 'swipe', str(w // 6), str(h // 3), str(w * 5 // 6), str(h // 3), '250'); time.sleep(2); wait('Photo', 15); assert not find('Video playing'); shot('swiped'); adb('input', 'swipe', str(w * 5 // 6), str(h // 3), str(w // 6), str(h // 3), '250'); wait('Video playing', 15); no_crash('video'); back(); wait('More options'); ok('swipe to the photo and back; the video starts again')
+wait('Send to Bilal', 30); time.sleep(3); shot('videopreview'); assert not find('cannot be played'); tap(still(lambda: wait('Send', exact=True))); wait('Play video', 60); start(B); wait('Video', 60); tap(still(lambda: wait('Download', exact=True))); wait('Play video', 60); tap(wait('Play video')); time.sleep(2)
+# While a video plays the screen never rests and cannot be read, so pictures are compared here.
+def picture(): return subprocess.run(['adb', 'exec-out', 'screencap', '-p'], capture_output=True).stdout
+def moving():
+    a = picture(); time.sleep(1.2); b = picture(); open('m1.png', 'wb').write(a); open('m2.png', 'wb').write(b)
+    n = subprocess.run(['compare', '-metric', 'AE', '-fuzz', '10%', 'm1.png', 'm2.png', 'null:'], capture_output=True, text=True).stderr; print('changed points', n); return float(n.split()[0]) > 3000
+def bar_there(): return not re.search(r'type=statusBars[^\n]*visible=false', adb('dumpsys', 'window', 'displays') + adb('dumpsys', 'window'))
+assert moving(), 'the video does not start by itself'; shot('video'); time.sleep(3); assert not bar_there(), 'buttons did not go'; assert moving(); shot('videobare')
+middle = [w // 2 - 5, h // 2 - 5, w // 2 + 5, h // 2 + 5]; tap([w // 2 - 5, h // 3, w // 2 + 5, h // 3 + 10]); shot('videobars'); adb('input', 'tap', str(w // 2), str(h // 2)); time.sleep(1); wait('Video stopped', 15); wait('Play', 5, True); wait('Reply'); shot('videopaused'); assert not moving(); ok('video starts by itself, buttons go and come back, pause works')
+adb('input', 'swipe', str(w // 6), str(h // 3), str(w * 5 // 6), str(h // 3), '250'); time.sleep(2); wait('Photo', 15); assert not find('Video stopped'); shot('swiped'); adb('input', 'swipe', str(w * 5 // 6), str(h // 3), str(w // 6), str(h // 3), '250'); time.sleep(3); assert moving(), 'the video does not start after swiping'; no_crash('video'); back(); wait('More options'); ok('swipe to the photo and back; the video starts again')
 
 # --- audio file
 import struct, math; pcm = b''.join(struct.pack('<h', int(9000 * math.sin(i / 8))) for i in range(24000)); open('awaz.wav', 'wb').write(b'RIFF' + struct.pack('<I', 36 + len(pcm)) + b'WAVEfmt ' + struct.pack('<IHHIIHH', 16, 1, 1, 8000, 16000, 2, 16) + b'data' + struct.pack('<I', len(pcm)) + pcm)

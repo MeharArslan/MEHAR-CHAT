@@ -13,6 +13,8 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.Person
+import androidx.core.content.pm.ShortcutInfoCompat
+import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
 import android.graphics.*
 import androidx.core.content.ContextCompat
@@ -88,11 +90,16 @@ class Notifications(private val c: Context) {
         val open = c.packageManager.getLaunchIntentForPackage(c.packageName)?.putExtra(EXTRA_CHAT, chat.id)?.setAction("chat:${chat.id}") ?: return
         val tap = PendingIntent.getActivity(c, chat.id.hashCode(), open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val who = Person.Builder().setName(chat.name).setKey(chat.peerId).setIcon(IconCompat.createWithBitmap(face)).build()
+        // Makes it a conversation for Android 11 and later: then the photo also shows while the notification is folded. Not listed at the app's icon.
+        try {
+            ShortcutManagerCompat.pushDynamicShortcut(c, ShortcutInfoCompat.Builder(c, chat.id).setLongLived(true).setShortLabel(chat.name.ifBlank { "Chat" }).setPerson(who).setIcon(IconCompat.createWithBitmap(face)).setIntent(open)
+                .setCategories(setOf("android.shortcut.conversation")).setExcludedFromSurfaces(ShortcutInfoCompat.SURFACE_LAUNCHER).build())
+        } catch (_: RuntimeException) {}
         val style = NotificationCompat.MessagingStyle(Person.Builder().setName("You").build()); val count = maxOf(chat.unread, lines.size)
         if (showPreview && (showOnLockScreen || !locked)) lines.forEach { style.addMessage(preview(it), it.at, who) }
         else style.addMessage(if (count > 1) "$count new messages" else "New message", lines.last().at, who)
         val hidden = base(MESSAGES).setContentTitle("MEHAR CHAT").setContentText("New message").build()
-        NotificationManagerCompat.from(c).notify(chat.id, 2, base(MESSAGES).setStyle(style).setLargeIcon(face).setContentIntent(tap).setAutoCancel(true).setWhen(lines.last().at).setShowWhen(true).setNumber(count)
+        NotificationManagerCompat.from(c).notify(chat.id, 2, base(MESSAGES).setStyle(style).setShortcutId(chat.id).setLargeIcon(face).setContentIntent(tap).setAutoCancel(true).setWhen(lines.last().at).setShowWhen(true).setNumber(count)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE).setPriority(NotificationCompat.PRIORITY_HIGH).setPublicVersion(hidden).setOnlyAlertOnce(again).setSilent(again)
             .setVisibility(if (showOnLockScreen) NotificationCompat.VISIBILITY_PUBLIC else NotificationCompat.VISIBILITY_PRIVATE).build())
     }
@@ -107,7 +114,7 @@ class Notifications(private val c: Context) {
     fun connected(): Notification = base(STAY).setContentTitle("Ready for new messages").setOngoing(true).setSilent(true).setPriority(NotificationCompat.PRIORITY_MIN).build()
     fun syncing(): Notification = base(SYNC).setContentTitle("Checking for messages").build()
     fun clear(chatId: String) = NotificationManagerCompat.from(c).cancel(chatId, 2)
-    fun clearAll() = NotificationManagerCompat.from(c).cancelAll()
+    fun clearAll() { NotificationManagerCompat.from(c).cancelAll(); try { ShortcutManagerCompat.removeAllDynamicShortcuts(c) } catch (_: RuntimeException) {} }
     private fun base(channel: String) = NotificationCompat.Builder(c, channel).setSmallIcon(R.drawable.ic_mehar_notify).setColor(0xFF0B7A5B.toInt())
     companion object { const val EXTRA_CHAT = "mehar.chatId"; internal const val STAY = "stay"; const val EXTRA_PAGE = "mehar.page"; private const val MESSAGES = "messages"; private const val SYNC = "sync" }
 }
