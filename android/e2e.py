@@ -121,10 +121,12 @@ def ticked(t=40):
 def send(t): typein(field, t); tap(still(lambda: wait('Send', exact=True)))
 if PART == 'features':
     # Every part runs even when an earlier one failed; the job fails at the end.
+    only = re.search(r'\[test features: ([^\]]*)\]', os.environ.get('COMMIT', '')); only = [x.strip() for x in only[1].split(',')] if only else []
     parts = re.split(r'(?m)^# --- ', open(os.path.dirname(os.path.abspath(__file__)) + '/e2e_features.py').read()); failed = []
     exec(parts[0])
     for i, part in enumerate(parts[1:]):
         title, code = part.split('\n', 1)
+        if only and not any(title.startswith(x) for x in only): continue
         try: exec(code); no_crash(title)
         except (AssertionError, SystemExit, IndexError, TypeError) as e:
             failed.append(title); print(f'FAIL {title}\n{str(e)[:1500]}', flush=True); print(adb('logcat', '-d', '-s', 'MEHAR:*', 'MediaPlayer:*', 'MediaPlayerNative:*', check=False)[-900:]); shot(f'fail{i}'); report(); adb('logcat', '-c', check=False)

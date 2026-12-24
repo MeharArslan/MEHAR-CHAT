@@ -90,10 +90,12 @@ class Notifications(private val c: Context) {
         val open = c.packageManager.getLaunchIntentForPackage(c.packageName)?.putExtra(EXTRA_CHAT, chat.id)?.setAction("chat:${chat.id}") ?: return
         val tap = PendingIntent.getActivity(c, chat.id.hashCode(), open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val who = Person.Builder().setName(chat.name).setKey(chat.peerId).setIcon(IconCompat.createWithBitmap(face)).build()
-        // Makes it a conversation for Android 11 and later: then the photo also shows while the notification is folded. Not listed at the app's icon.
-        try {
+        // Makes it a conversation for Android 11 and later: then the photo also shows while the notification is folded. Android also lists
+        // the newest names at the app's icon on a long press, so with the app lock on this is left out.
+        if (AppLock(c).on) try { ShortcutManagerCompat.removeAllDynamicShortcuts(c) } catch (_: RuntimeException) {}
+        else try {
             ShortcutManagerCompat.pushDynamicShortcut(c, ShortcutInfoCompat.Builder(c, chat.id).setLongLived(true).setShortLabel(chat.name.ifBlank { "Chat" }).setPerson(who).setIcon(IconCompat.createWithBitmap(face)).setIntent(open)
-                .setCategories(setOf("android.shortcut.conversation")).setExcludedFromSurfaces(ShortcutInfoCompat.SURFACE_LAUNCHER).build())
+                .setCategories(setOf("android.shortcut.conversation")).build())
         } catch (_: RuntimeException) {}
         val style = NotificationCompat.MessagingStyle(Person.Builder().setName("You").build()); val count = maxOf(chat.unread, lines.size)
         if (showPreview && (showOnLockScreen || !locked)) lines.forEach { style.addMessage(preview(it), it.at, who) }

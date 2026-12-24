@@ -154,7 +154,7 @@ jobs:
     if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[test')
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    strategy: { fail-fast: false, matrix: { include: "${{ fromJSON(contains(github.event.head_commit.message, '[test features]') && '[{\"api\":36,\"part\":\"features\"}]' || '[{\"api\":29,\"part\":\"chat\"},{\"api\":36,\"part\":\"features\"},{\"api\":36,\"part\":\"push\"}]') }}" } }
+    strategy: { fail-fast: false, matrix: { include: "${{ fromJSON(contains(github.event.head_commit.message, '[test features') && '[{\"api\":36,\"part\":\"features\"}]' || '[{\"api\":29,\"part\":\"chat\"},{\"api\":36,\"part\":\"features\"},{\"api\":36,\"part\":\"push\"}]') }}" } }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -168,6 +168,7 @@ jobs:
           sudo apt-get update && sudo apt-get install -y --no-install-recommends imagemagick postgresql ffmpeg
           cd backend && npm ci && npm run build
       - uses: reactivecircus/android-emulator-runner@v2
+        env: { COMMIT: "${{ github.event.head_commit.message }}" }
         with:
           api-level: ${{ matrix.api }}
           arch: x86_64
