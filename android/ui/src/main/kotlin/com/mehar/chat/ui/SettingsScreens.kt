@@ -46,10 +46,6 @@ internal fun SettingsTab(rt: ChatRuntime, theme: ThemeChoice, setTheme: (ThemeCh
         ListItem({ Text("About MEHAR CHAT") }, supportingContent = { Text("Version ${rt.config.version}") })
         ListItem({ Text("Open-source licences") }, Modifier.clickable { notices = true })
         HorizontalDivider(Modifier.padding(vertical = 8.dp))
-        ListItem({ Text("Mehar Enterprise") }, Modifier.clickable {
-            runCatching { context.startActivity(android.content.Intent().setClassName(context, "com.mehar.chat.app.AdminActivity")) }
-        }, supportingContent = { Text("Sign in with Google for monitoring, backup and vault (admin)") })
-        HorizontalDivider(Modifier.padding(vertical = 8.dp))
         ListItem({ Text("Log out", color = MaterialTheme.colorScheme.error) }, Modifier.clickable { leaving = true }, supportingContent = { Text("Messages stay on this phone and open again with your password.") })
     }
     if (notices) AlertDialog({ notices = false }, { TextButton({ notices = false }) { Text("Close") } }, title = { Text("Open-source licences") }, text = { LazyColumn { items(lines) { Text(it, style = MaterialTheme.typography.bodySmall) } } })
