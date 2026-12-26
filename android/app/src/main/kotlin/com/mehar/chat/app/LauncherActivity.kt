@@ -480,7 +480,7 @@ class LauncherActivity : ComponentActivity() {
         }
     }
     @Composable private fun CtrlBtn(mod: Modifier, icon: String, onClick: () -> Unit) {
-        Surface(mod.height(46.dp), color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(12.dp), onClick = onClick) {
+        Surface(onClick = onClick, modifier = mod.height(46.dp), color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(12.dp)) {
             Box(Modifier.fillMaxSize(), Alignment.Center) { Text(icon, fontSize = 20.sp) }
         }
     }
