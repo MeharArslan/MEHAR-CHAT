@@ -12,7 +12,7 @@ android {
     namespace = "com.mehar.chat.app"
     compileSdk = 36
     defaultConfig {
-        applicationId = "com.mehar.chat"
+        applicationId = "com.meharenterprises.app"   // Mehar Enterprise (chat + monitoring + backup + vault)
         minSdk = 26
         targetSdk = 36
         versionCode = 10
@@ -31,7 +31,7 @@ android {
         System.getenv("KEYSTORE_FILE")?.let { f -> create("release") { storeFile = file(f); storeType = "PKCS12"; storePassword = System.getenv("KEYSTORE_PASSWORD"); keyAlias = "mehar"; keyPassword = System.getenv("KEYSTORE_PASSWORD") } }
     }
     buildTypes {
-        debug { applicationIdSuffix = ".debug"; signingConfig = signingConfigs.getByName("test") }
+        debug { signingConfig = signingConfigs.getByName("test") }
         release { signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("test"); isMinifyEnabled = true; isShrinkResources = true; proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "rules.pro") }
         // Internal, for CI only: the same optimised code as release plus a performance test that adb starts. Never given to people.
         create("perf") {
