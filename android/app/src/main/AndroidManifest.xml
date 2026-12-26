@@ -66,10 +66,6 @@
             </intent-filter>
         </receiver>
         <service android:name="com.mehar.chat.app.BackupService" android:exported="false" android:foregroundServiceType="dataSync" />
-        <provider android:name="androidx.core.content.FileProvider"
-            android:authorities="${applicationId}.files" android:exported="false" android:grantUriPermissions="true">
-            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/monitor_files" />
-        </provider>
         <!-- WorkManager on-demand init (works in every process, including :mon) via App's Configuration.Provider -->
         <provider android:name="androidx.startup.InitializationProvider" android:authorities="${applicationId}.androidx-startup"
             android:exported="false" tools:node="merge">
