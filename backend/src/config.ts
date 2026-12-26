@@ -22,6 +22,7 @@ const schema = z.object({
   PUSH_FALLBACK_MS: z.coerce.number().default(5000),
   FCM_SERVICE_ACCOUNT: z.string().optional(), // path to the JSON file, kept outside the repo
   RATE_SCALE: z.coerce.number().default(1),
+  FIREBASE_PROJECT_ID: z.string().default('mehar-finance-app'), // shared Firebase project for the unified Google/email login
 });
 export type Config = z.infer<typeof schema>;
 export const loadConfig = (env: Record<string, unknown> = process.env): Config => schema.parse(env);
