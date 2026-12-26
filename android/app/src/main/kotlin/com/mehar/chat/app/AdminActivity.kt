@@ -88,7 +88,7 @@ private fun AdminScreen() {
 
 @Composable
 private fun ModuleRow(title: String, onClick: () -> Unit) {
-    ElevatedCard(Modifier.fillMaxWidth().padding(vertical = 4.dp), onClick = onClick) {
+    ElevatedCard(onClick = onClick, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
         Text(title, Modifier.padding(16.dp), fontWeight = FontWeight.Medium)
     }
 }
