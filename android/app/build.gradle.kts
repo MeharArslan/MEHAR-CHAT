@@ -56,4 +56,9 @@ dependencies {
     implementation(libs.room.runtime)
     implementation(libs.room.ktx)
     implementation(libs.paging.compose)
+    implementation(libs.compose.material3)
+    // Mehar Enterprise: Google / email login for the admin area (monitoring, backup, vault)
+    implementation(libs.firebase.auth)
+    implementation(libs.play.auth)
+    implementation(libs.coroutines.play)
 }

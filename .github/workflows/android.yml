@@ -106,7 +106,7 @@ jobs:
       - name: One app and no test screens
         run: |
           cd android; A=$(ls app/build/outputs/apk/release/*.apk); mkdir -p ../out && cp "$A" ../out/MEHAR-CHAT.apk; B=$(ls -d $ANDROID_HOME/build-tools/* | tail -1)
-          $B/aapt2 dump badging ../out/MEHAR-CHAT.apk > b.txt; grep -E "^package|native-code|launchable" b.txt; [ "$(grep -c launchable-activity b.txt)" = 1 ]; grep -q "name='com.mehar.chat'" b.txt
+          $B/aapt2 dump badging ../out/MEHAR-CHAT.apk > b.txt; grep -E "^package|native-code|launchable" b.txt; [ "$(grep -c launchable-activity b.txt)" = 1 ]; grep -q "name='com.meharenterprises.app'" b.txt
           ! $B/aapt2 dump xmltree --file AndroidManifest.xml ../out/MEHAR-CHAT.apk | grep -i perf
           [ "$(unzip -l ../out/MEHAR-CHAT.apk | grep -c libmehar_olm.so)" = 2 ]; $B/apksigner verify --print-certs ../out/MEHAR-CHAT.apk | head -2; ls -l ../out
       - uses: actions/upload-artifact@v4
