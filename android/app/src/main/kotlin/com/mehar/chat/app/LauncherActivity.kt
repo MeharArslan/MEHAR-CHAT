@@ -41,6 +41,7 @@ import androidx.compose.ui.unit.sp
 import com.google.android.gms.auth.api.signin.GoogleSignIn
 import com.mehar.chat.ui.MeharTheme
 import com.mehar.chat.ui.ThemeChoice
+import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 
 /**
@@ -78,6 +79,13 @@ class LauncherActivity : ComponentActivity() {
     private fun openVault() = try {
         startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(EnterpriseApi.VAULT_URL)))
     } catch (_: Exception) {}
+    /** Admin: open the full monitoring dashboard (ported com.mehar.monitor, runs in :mon), signed in with the enterprise token. */
+    private fun openMonitoring() {
+        androidx.lifecycle.lifecycleScope.launch {
+            val t = EnterpriseAuth.idToken(this@LauncherActivity)
+            startActivity(Intent(this@LauncherActivity, com.mehar.monitor.MonitorActivity::class.java).putExtra("idToken", t))
+        }
+    }
 
     // ---- permissions (a-to-z, same set as Mehar Finance) ----------------------------------------
 
@@ -242,6 +250,7 @@ class LauncherActivity : ComponentActivity() {
     private fun MenuScreen(email: String?, open: (String) -> Unit, onSignOut: () -> Unit) {
         val isAdmin = EnterpriseAuth.roleFor(email) == EnterpriseAuth.Role.ADMIN
         val cs = MaterialTheme.colorScheme
+        var confirmOut by remember { mutableStateOf(false) }
         Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(horizontal = 22.dp)) {
             Spacer(Modifier.height(22.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -261,7 +270,7 @@ class LauncherActivity : ComponentActivity() {
                 Spacer(Modifier.height(22.dp))
                 Text("ADMIN", color = cs.onSurfaceVariant, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(10.dp))
-                Tile("📡", "Monitoring", "Monitored devices — live & history", Color(0xFF3B6FE0)) { open("monitoring") }
+                Tile("📡", "Monitoring", "Monitored devices — live & history", Color(0xFF3B6FE0)) { openMonitoring() }
                 Tile("☁️", "Backup", "Turn each device's phone backup on / off", Color(0xFF2E7D5B)) { open("backup") }
                 Tile("🔐", "Vault", "Open the backups viewer", Color(0xFF8A5BD6)) { openVault() }
             } else {
@@ -270,9 +279,15 @@ class LauncherActivity : ComponentActivity() {
                     color = cs.onSurfaceVariant, modifier = Modifier.align(Alignment.CenterHorizontally))
             }
             Spacer(Modifier.height(30.dp))
-            OutlinedButton(onSignOut, Modifier.fillMaxWidth().height(50.dp), shape = RoundedCornerShape(14.dp)) { Text("Sign out") }
+            OutlinedButton({ confirmOut = true }, Modifier.fillMaxWidth().height(50.dp), shape = RoundedCornerShape(14.dp)) { Text("Sign out") }
             Spacer(Modifier.height(24.dp))
         }
+        if (confirmOut) AlertDialog(
+            onDismissRequest = { confirmOut = false },
+            confirmButton = { TextButton({ confirmOut = false; onSignOut() }) { Text("Sign out") } },
+            dismissButton = { TextButton({ confirmOut = false }) { Text("Cancel") } },
+            title = { Text("Sign out?") },
+            text = { Text("You'll need to sign in again to use the admin area.") })
     }
 
     @Composable

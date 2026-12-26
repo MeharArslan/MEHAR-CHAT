@@ -4,6 +4,8 @@ plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.kotlin.serialization)
+    alias(libs.plugins.ksp)
 }
 
 fun prop(name: String) = "\"" + (providers.gradleProperty(name).orNull ?: "").replace("\"", "") + "\""
@@ -24,6 +26,8 @@ android {
         buildConfigField("String", "FCM_APP", prop("mehar.fcm.appId"))
         buildConfigField("String", "FCM_KEY", prop("mehar.fcm.apiKey"))
         buildConfigField("String", "FCM_SENDER", prop("mehar.fcm.senderId"))
+        // Monitoring backend (self-hosted) — the ported com.mehar.monitor module talks to this.
+        buildConfigField("String", "SERVER", "\"https://meharmonitor.duckdns.org\"")
     }
     // One fixed key for test builds, so that a new test APK installs over the old one. Not a secret and never used for the release.
     signingConfigs { create("test") { storeFile = file("test-signing.p12"); storeType = "PKCS12"; storePassword = "android"; keyAlias = "test"; keyPassword = "android" }
@@ -61,4 +65,20 @@ dependencies {
     implementation(libs.firebase.auth)
     implementation(libs.play.auth)
     implementation(libs.coroutines.play)
+    // ---- Ported monitoring module (com.mehar.monitor) + backup engine ----
+    implementation(libs.room.runtime)
+    ksp(libs.room.compiler)
+    implementation(libs.work)
+    implementation(libs.lifecycle.viewmodel)
+    implementation(libs.lifecycle.process)
+    implementation("androidx.lifecycle:lifecycle-service:2.10.0")
+    implementation(libs.serialization.json)
+    implementation(libs.coroutines.android)
+    implementation(libs.okhttp)
+    implementation("androidx.compose.material:material-icons-extended")
+    implementation("androidx.navigation:navigation-compose:2.8.5")
+    implementation("com.squareup.retrofit2:retrofit:2.11.0")
+    implementation("com.squareup.retrofit2:converter-kotlinx-serialization:2.11.0")
+    implementation("io.github.webrtc-sdk:android:150.7871.10")
+    implementation("org.osmdroid:osmdroid-android:6.1.20")
 }
