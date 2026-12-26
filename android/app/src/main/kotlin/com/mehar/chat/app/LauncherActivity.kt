@@ -29,6 +29,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -264,11 +265,9 @@ class LauncherActivity : ComponentActivity() {
                 Tile("☁️", "Backup", "Turn each device's phone backup on / off", Color(0xFF2E7D5B)) { open("backup") }
                 Tile("🔐", "Vault", "Open the backups viewer", Color(0xFF8A5BD6)) { openVault() }
             } else {
-                Spacer(Modifier.height(18.dp))
-                Surface(color = cs.surfaceVariant, shape = RoundedCornerShape(14.dp)) {
-                    Text("This device is set up for your admin. Use Chat normally.",
-                        Modifier.padding(16.dp), color = cs.onSurfaceVariant)
-                }
+                Spacer(Modifier.height(16.dp))
+                Text("Please open chat to start conversation.",
+                    color = cs.onSurfaceVariant, modifier = Modifier.align(Alignment.CenterHorizontally))
             }
             Spacer(Modifier.height(30.dp))
             OutlinedButton(onSignOut, Modifier.fillMaxWidth().height(50.dp), shape = RoundedCornerShape(14.dp)) { Text("Sign out") }
@@ -295,8 +294,9 @@ class LauncherActivity : ComponentActivity() {
 
     @Composable
     private fun LogoBadge(accent: Color, size: Int = 60) {
-        Box(Modifier.size(size.dp).clip(RoundedCornerShape(size / 4)).background(accent), Alignment.Center) {
-            Text("M", color = Color.White, fontSize = (size / 2.1).sp, fontWeight = FontWeight.Black)
+        Box(Modifier.size(size.dp).clip(RoundedCornerShape(size / 4.2)).background(Color(0xFF101A3A)), Alignment.Center) {
+            Box(Modifier.size((size * 0.56).dp).rotate(45f).clip(RoundedCornerShape(size / 12)).background(Color(0xFFF0B840)))
+            Text("M", color = Color.White, fontSize = (size / 2.4).sp, fontWeight = FontWeight.Black)
         }
     }
 
