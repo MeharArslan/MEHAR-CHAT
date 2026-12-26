@@ -356,13 +356,15 @@ class LauncherActivity : ComponentActivity() {
         BackHandler(onBack = onBack)
         val ctx = LocalContext.current
         val scope = rememberCoroutineScope()
+        val cs = MaterialTheme.colorScheme
         var loading by remember { mutableStateOf(true) }
         var error by remember { mutableStateOf<String?>(null) }
         var devices by remember { mutableStateOf<List<EnterpriseApi.Device>>(emptyList()) }
         var activity by remember { mutableStateOf<List<EnterpriseApi.Activity>>(emptyList()) }
+        var dialog by remember { mutableStateOf<String?>(null) }
 
         suspend fun load() {
-            loading = true; error = null
+            error = null
             try {
                 val tok = EnterpriseAuth.idToken(ctx) ?: run { error = "Please sign in again."; loading = false; return }
                 val access = EnterpriseApi.monitorAccess(tok)
@@ -373,43 +375,113 @@ class LauncherActivity : ComponentActivity() {
             catch (e: Exception) { error = e.message ?: "Could not connect." }
             loading = false
         }
-        LaunchedEffect(Unit) { load() }
+        LaunchedEffect(Unit) { while (true) { load(); kotlinx.coroutines.delay(15000) } }
 
-        ModuleColumn("Monitoring", "Monitored devices — live & history", onBack, onRefresh = { scope.launch { load() } }) {
-            when {
-                loading -> LoadingRow()
-                error != null -> ErrorRow(error!!) { scope.launch { load() } }
-                else -> {
-                    Text("Devices (${devices.size})", fontWeight = FontWeight.SemiBold)
-                    Spacer(Modifier.height(8.dp))
-                    if (devices.isEmpty()) EmptyRow("No devices enrolled yet. A device joins when it signs in with its own Google account.")
-                    else devices.forEach { d ->
-                        ElevatedCard(Modifier.fillMaxWidth().padding(vertical = 5.dp), shape = RoundedCornerShape(16.dp)) {
-                            Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Box(Modifier.size(10.dp).clip(CircleShape).background(if (d.online) Color(0xFF2E7D5B) else Color(0xFF9AA0AA)))
+        val online = devices.count { it.online }
+        val lowest = devices.mapNotNull { it.battery }.minOrNull()
+        val sharing = devices.count { it.locationOn }
+
+        Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
+            Spacer(Modifier.height(18.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Monitoring", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                    Text("Live status & history", color = cs.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                }
+                StatusChip(online > 0 || devices.isNotEmpty())
+            }
+            Spacer(Modifier.height(18.dp))
+
+            if (loading && devices.isEmpty()) { LoadingRow() }
+            else if (error != null && devices.isEmpty()) { ErrorRow(error!!) { scope.launch { loading = true; load() } } }
+            else {
+                // stat cards 2x2
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    StatCard(Modifier.weight(1f), "📱", "${devices.size}", "Linked phones", Color(0xFF3B6FE0))
+                    StatCard(Modifier.weight(1f), "📶", "$online online", "${devices.size - online} offline", Color(0xFF2E7D5B))
+                }
+                Spacer(Modifier.height(12.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    StatCard(Modifier.weight(1f), "🔋", lowest?.let { "$it%" } ?: "—", "Lowest battery", Color(0xFFE0A13B))
+                    StatCard(Modifier.weight(1f), "📍", "$sharing", "Sharing location", Color(0xFF8A5BD6))
+                }
+
+                Spacer(Modifier.height(24.dp))
+                Text("Phones", fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(8.dp))
+                if (devices.isEmpty()) EmptyRow("No devices enrolled yet. A phone joins when it signs in with its own Google account.")
+                else devices.forEach { d ->
+                    ElevatedCard(Modifier.fillMaxWidth().padding(vertical = 6.dp), shape = RoundedCornerShape(18.dp)) {
+                        Column(Modifier.padding(16.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(Modifier.size(42.dp).clip(RoundedCornerShape(12.dp)).background(cs.surfaceVariant), Alignment.Center) { Text("📱", fontSize = 20.sp) }
                                 Spacer(Modifier.width(12.dp))
                                 Column(Modifier.weight(1f)) {
-                                    Text(d.name.ifEmpty { d.email }, fontWeight = FontWeight.SemiBold)
+                                    Text(d.name.ifEmpty { d.email }, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Text(listOf(d.model, d.android).filter { it.isNotBlank() }.joinToString(" · ").ifEmpty { d.email },
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                                        color = cs.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
+                                OnlineBadge(d.online)
+                            }
+                            Spacer(Modifier.height(12.dp))
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                CtrlBtn(Modifier.weight(1f), "📹") { dialog = "Live camera needs the device agent on ${d.name}. That's the next step." }
+                                CtrlBtn(Modifier.weight(1f), "🎤") { dialog = "Live mic needs the device agent on ${d.name}. That's the next step." }
+                                CtrlBtn(Modifier.weight(1f), "📍") {
+                                    if (d.lat != null && d.lng != null) { runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("geo:${d.lat},${d.lng}?q=${d.lat},${d.lng}(${d.name})"))) } }
+                                    else dialog = "No location yet for ${d.name}."
+                                }
+                                CtrlBtn(Modifier.weight(1f), "🔋") { dialog = "${d.name}: battery ${d.battery?.let { "$it%" } ?: "unknown"}${if (d.charging) " (charging)" else ""}." }
                             }
                         }
                     }
-                    Spacer(Modifier.height(20.dp))
-                    Text("Recent activity", fontWeight = FontWeight.SemiBold)
-                    Spacer(Modifier.height(8.dp))
-                    if (activity.isEmpty()) EmptyRow("No activity yet.")
-                    else activity.take(30).forEach { a ->
-                        Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
-                            Text("${a.device} · ${a.type}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                            if (a.detail.isNotBlank()) Text(a.detail, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-                            Text(a.at.replace("T", " ").take(16), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
-                            HorizontalDivider(Modifier.padding(top = 8.dp))
-                        }
+                }
+
+                Spacer(Modifier.height(22.dp))
+                Text("Recent activity", fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(8.dp))
+                if (activity.isEmpty()) EmptyRow("No activity yet.")
+                else activity.take(30).forEach { a ->
+                    Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+                        Text("${a.device} · ${a.type}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        if (a.detail.isNotBlank()) Text(a.detail, color = cs.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                        Text(a.at.replace("T", " ").take(16), color = cs.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+                        HorizontalDivider(Modifier.padding(top = 8.dp))
                     }
                 }
             }
+            Spacer(Modifier.height(28.dp))
+        }
+        dialog?.let { msg -> AlertDialog(onDismissRequest = { dialog = null }, confirmButton = { TextButton({ dialog = null }) { Text("OK") } }, text = { Text(msg) }) }
+    }
+
+    @Composable private fun StatusChip(ok: Boolean) {
+        Surface(color = (if (ok) Color(0xFF2E7D5B) else Color(0xFF9AA0AA)).copy(alpha = 0.18f), shape = RoundedCornerShape(50)) {
+            Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(8.dp).clip(CircleShape).background(if (ok) Color(0xFF2E7D5B) else Color(0xFF9AA0AA)))
+                Spacer(Modifier.width(6.dp)); Text("Server", style = MaterialTheme.typography.labelMedium)
+            }
+        }
+    }
+    @Composable private fun StatCard(mod: Modifier, icon: String, big: String, label: String, accent: Color) {
+        ElevatedCard(mod, shape = RoundedCornerShape(18.dp)) {
+            Column(Modifier.padding(16.dp)) {
+                Box(Modifier.size(38.dp).clip(RoundedCornerShape(10.dp)).background(accent.copy(alpha = 0.16f)), Alignment.Center) { Text(icon, fontSize = 18.sp) }
+                Spacer(Modifier.height(10.dp))
+                Text(big, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+    @Composable private fun OnlineBadge(online: Boolean) {
+        Surface(color = (if (online) Color(0xFF2E7D5B) else Color(0xFF9AA0AA)).copy(alpha = 0.18f), shape = RoundedCornerShape(50)) {
+            Text(if (online) "Online" else "Offline", Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                color = if (online) Color(0xFF2E7D5B) else MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+        }
+    }
+    @Composable private fun CtrlBtn(mod: Modifier, icon: String, onClick: () -> Unit) {
+        Surface(mod.height(46.dp), color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(12.dp), onClick = onClick) {
+            Box(Modifier.fillMaxSize(), Alignment.Center) { Text(icon, fontSize = 20.sp) }
         }
     }
 

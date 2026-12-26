@@ -19,7 +19,10 @@ object EnterpriseApi {
     const val VAULT_URL = "$BACKUP/"
 
     data class Account(val uid: String, val email: String, val items: Int, val bytes: Long, val last: Long, val enabled: Boolean)
-    data class Device(val id: String, val name: String, val email: String, val model: String, val android: String, val online: Boolean)
+    data class Device(
+        val id: String, val name: String, val email: String, val model: String, val android: String,
+        val online: Boolean, val lastSeen: String, val battery: Int?, val charging: Boolean,
+        val lat: Double?, val lng: Double?, val locationOn: Boolean)
     data class Activity(val device: String, val type: String, val detail: String, val at: String)
 
     private fun req(method: String, url: String, bearer: String?, body: String?): Pair<Int, String> {
@@ -63,7 +66,10 @@ object EnterpriseApi {
         (0 until arr.length()).map { i ->
             val o = arr.getJSONObject(i)
             Device(o.optString("id"), o.optString("name"), o.optString("email"), o.optString("model"), o.optString("android"),
-                o.optBoolean("online", false))
+                o.optBoolean("online", false), o.optString("lastSeen"),
+                if (o.isNull("battery")) null else o.optInt("battery"), o.optBoolean("charging", false),
+                if (o.isNull("lat")) null else o.optDouble("lat"), if (o.isNull("lng")) null else o.optDouble("lng"),
+                o.optBoolean("locationOn", false))
         }
     }
     suspend fun monitorActivity(access: String): List<Activity> = withContext(Dispatchers.IO) {
