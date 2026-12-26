@@ -41,7 +41,6 @@ import androidx.compose.ui.unit.sp
 import com.google.android.gms.auth.api.signin.GoogleSignIn
 import com.mehar.chat.ui.MeharTheme
 import com.mehar.chat.ui.ThemeChoice
-import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 
 /**
@@ -81,7 +80,7 @@ class LauncherActivity : ComponentActivity() {
     } catch (_: Exception) {}
     /** Admin: open the full monitoring dashboard (ported com.mehar.monitor, runs in :mon), signed in with the enterprise token. */
     private fun openMonitoring() {
-        androidx.lifecycle.lifecycleScope.launch {
+        kotlinx.coroutines.MainScope().launch {
             val t = EnterpriseAuth.idToken(this@LauncherActivity)
             startActivity(Intent(this@LauncherActivity, com.mehar.monitor.MonitorActivity::class.java).putExtra("idToken", t))
         }
