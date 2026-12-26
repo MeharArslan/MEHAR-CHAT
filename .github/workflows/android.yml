@@ -85,6 +85,7 @@ jobs:
   apk:
     needs: native
     runs-on: ubuntu-24.04
+    permissions: { contents: write }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/cache/restore@v4
@@ -111,6 +112,16 @@ jobs:
           [ "$(unzip -l ../out/MEHAR-CHAT.apk | grep -c libmehar_olm.so)" = 2 ]; $B/apksigner verify --print-certs ../out/MEHAR-CHAT.apk | head -2; ls -l ../out
       - uses: actions/upload-artifact@v4
         with: { name: MEHAR-CHAT, path: out/MEHAR-CHAT.apk, if-no-files-found: error, compression-level: 0 }
+      - name: Publish APK to latest release
+        if: github.ref == 'refs/heads/firebase-login' || github.ref == 'refs/heads/main'
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          cp out/MEHAR-CHAT.apk out/Mehar-Enterprise.apk
+          gh release delete enterprise-latest --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag 2>/dev/null || true
+          gh release create enterprise-latest out/Mehar-Enterprise.apk \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Mehar Enterprise (latest)" \
+            --notes "Auto-built from $GITHUB_SHA. Chat + Google/email admin gate + role detection."
 
   # Android's own checks and the licences of every library in the app. Beside the build, so nobody waits for them.
   checks:
