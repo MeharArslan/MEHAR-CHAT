@@ -294,8 +294,8 @@ class LauncherActivity : ComponentActivity() {
 
     @Composable
     private fun LogoBadge(accent: Color, size: Int = 60) {
-        Box(Modifier.size(size.dp).clip(RoundedCornerShape(size / 4.2)).background(Color(0xFF101A3A)), Alignment.Center) {
-            Box(Modifier.size((size * 0.56).dp).rotate(45f).clip(RoundedCornerShape(size / 12)).background(Color(0xFFF0B840)))
+        Box(Modifier.size(size.dp).clip(RoundedCornerShape((size / 4.2).dp)).background(Color(0xFF101A3A)), Alignment.Center) {
+            Box(Modifier.size((size * 0.56).dp).rotate(45f).clip(RoundedCornerShape((size / 12).dp)).background(Color(0xFFF0B840)))
             Text("M", color = Color.White, fontSize = (size / 2.4).sp, fontWeight = FontWeight.Black)
         }
     }
