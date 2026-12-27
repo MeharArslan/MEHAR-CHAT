@@ -1,0 +1,39 @@
+{
+  "project_info": {
+    "project_number": "78014784426",
+    "project_id": "mehar-enterprise",
+    "storage_bucket": "mehar-enterprise.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:78014784426:android:f6cca53235cf90e02c01d3",
+        "android_client_info": {
+          "package_name": "com.meharenterprises.app"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "78014784426-7hujc65f9johoor1f0ctm7huhh1ajf87.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyClxUQYeIBZq2iW0rEgZzovrzQj2a-L6do"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "78014784426-7hujc65f9johoor1f0ctm7huhh1ajf87.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

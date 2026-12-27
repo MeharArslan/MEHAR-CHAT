@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { createRemoteJWKSet, jwtVerify } from 'jose';
 import { z } from 'zod';
 import type { Config } from './config.js';
 import type { Db, Tx } from './db.js';
@@ -23,6 +24,22 @@ export const loginSchema = z.object({
   phone: z.string().max(24), pin: z.string().max(64), deviceId: z.uuid(), deviceSecret: z.string().max(100),
 });
 export const newPhoneSchema = z.object({ phone: z.string().max(24), password: z.string().max(64), device: deviceSchema });
+
+// --- Firebase (Google / email+password) login: one identity shared with monitoring, backup and the vault ---
+const firebaseJWKS = createRemoteJWKSet(new URL('https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com'));
+export const firebaseSchema = z.object({ idToken: z.string().min(1).max(8192), device: deviceSchema });
+async function verifyFirebaseToken(idToken: string, projectId: string): Promise<{ uid: string; email: string }> {
+  try {
+    const { payload } = await jwtVerify(idToken, firebaseJWKS, {
+      issuer: `https://securetoken.google.com/${projectId}`,
+      audience: projectId,
+    });
+    if (!payload.sub) throw new Error('no sub');
+    return { uid: String(payload.sub), email: String((payload as Record<string, unknown>).email || '').toLowerCase() };
+  } catch {
+    throw new ApiError(401, 'invalid_token');
+  }
+}
 
 export type Principal = { userId: string; deviceId: string; sessionId: string; accessExpiresAt: Date };
 
@@ -119,6 +136,28 @@ export class Auth {
       const old = await t.rows('SELECT id FROM devices WHERE user_id = $1 AND revoked_at IS NULL ORDER BY last_active_at DESC OFFSET $2', [u.id, this.cfg.MAX_DEVICES - 1]);
       for (const d of old) await this.revokeDevices(t, u.id, d.id); // the phone unused for longest makes room
       return this.addDevice(t, u, input.device, 'account.password_login');
+    });
+  }
+
+  /** Login/register via Firebase (Google or email+password). The device + Olm model is identical to phone login. */
+  async firebaseActivate(input: z.infer<typeof firebaseSchema>) {
+    const who = await verifyFirebaseToken(input.idToken, this.cfg.FIREBASE_PROJECT_ID);
+    return this.db.tx(async (t) => {
+      let u = await t.one(`SELECT id, next_device_number FROM users WHERE firebase_uid = $1 AND status <> 'deleted' FOR UPDATE`, [who.uid]);
+      if (!u) {
+        const name = (who.email.split('@')[0] || 'User').slice(0, 60);
+        u = await t.one(
+          `INSERT INTO users (firebase_uid, email, display_name, status) VALUES ($1,$2,$3,'pending') RETURNING id, next_device_number`,
+          [who.uid, who.email || null, name]);
+      } else {
+        const n = await t.one('SELECT count(*)::int AS n FROM devices WHERE user_id = $1 AND revoked_at IS NULL', [u.id]);
+        if (n.n >= this.cfg.MAX_DEVICES) {
+          const old = await t.rows('SELECT id FROM devices WHERE user_id = $1 AND revoked_at IS NULL ORDER BY last_active_at DESC OFFSET $2', [u.id, this.cfg.MAX_DEVICES - 1]);
+          for (const d of old) await this.revokeDevices(t, u.id, d.id);
+        }
+      }
+      if (u.next_device_number > 127) throw new ApiError(409, 'device_numbers_exhausted');
+      return this.addDevice(t, u, input.device, 'account.firebase');
     });
   }
 

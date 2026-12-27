@@ -26,9 +26,11 @@ import com.mehar.chat.ui.MeharChatApp
 import com.mehar.chat.ui.MeharTheme
 import com.mehar.chat.ui.ThemeChoice
 
-class MeharApp : Application() {
+class MeharApp : com.mehar.monitor.App() {
     override fun onCreate() {
         super.onCreate()
+        // Chat runs only in the main process; the monitoring module lives in its own :mon process.
+        if (inMonitorProcess()) return
         val push = if (BuildConfig.FCM_PROJECT.isEmpty()) null else PushConfig(BuildConfig.FCM_PROJECT, BuildConfig.FCM_APP, BuildConfig.FCM_KEY, BuildConfig.FCM_SENDER)
         ChatRuntime.start(this, ChatConfig(BuildConfig.SERVER_URL, OlmE2ee(), push, BuildConfig.VERSION_NAME))
     }

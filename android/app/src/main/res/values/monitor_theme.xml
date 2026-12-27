@@ -1,0 +1,5 @@
+<resources>
+    <color name="mon_window">#F4F6FA</color>
+    <color name="mon_ink">#0B1220</color>
+    <style name="Theme.Monitor" parent="android:Theme.Material.Light.NoActionBar"><item name="android:windowBackground">@color/mon_window</item></style>
+</resources>

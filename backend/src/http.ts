@@ -4,7 +4,7 @@ import { rename, writeFile } from 'node:fs/promises';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { z } from 'zod';
 import type { Admin, Role } from './admin.js';
-import { activateSchema, newPhoneSchema, announceDevices, audit, b64, loginSchema, keysSchema, storeKeys, type Auth, type Principal } from './auth.js';
+import { activateSchema, newPhoneSchema, firebaseSchema, announceDevices, audit, b64, loginSchema, keysSchema, storeKeys, type Auth, type Principal } from './auth.js';
 import type { Config } from './config.js';
 import type { Db } from './db.js';
 import type { Files } from './files.js';
@@ -81,6 +81,11 @@ export function publicApp({ db, cfg, auth, messages, files, admin, limits, rt }:
   app.post('/v1/auth/activate', json, async (q, r) => {
     limits.take(`act:${ip(q)}`, 10, 15 * MIN);
     r.status(201).json(await auth.activate(parse(activateSchema, q.body)));
+  });
+  /** Firebase (Google / email+password) login: verifies the Firebase token, then registers the device like phone login. */
+  app.post('/v1/auth/firebase', json, async (q, r) => {
+    limits.take(`fb:${ip(q)}`, 20, 15 * MIN);
+    r.status(201).json(await auth.firebaseActivate(parse(firebaseSchema, q.body)));
   });
   /** Number and password on a new phone. Counted per number before anything is looked up, so every number answers alike. */
   app.post('/v1/auth/login/new-phone', json, async (q, r) => {
