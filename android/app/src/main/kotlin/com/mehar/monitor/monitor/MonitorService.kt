@@ -100,9 +100,12 @@ class MonitorService : LifecycleService() {
         if (Build.VERSION.SDK_INT < 30) { startForeground(Notices.ID_LINK, n); return true }
         val special = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
         var type = special
-        if (usable("location") && (visible || background)) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+        if (usable("location")) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
         val media = (if (usable("camera")) ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA else 0) or (if (usable("microphone")) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0)
-        if (visible) type = type or media
+        // Hold the camera/mic foreground-service types at all times (claimed while the app is in the foreground at sign-in), so the admin
+        // can start a live camera/mic session on demand even when the monitored phone is in the background — no per-session tap needed.
+        // Android keeps its camera/mic indicator visible while these are held, which is the honest sign that monitoring is active.
+        type = type or media
         if (screenActive) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
         fun begin(t: Int) = if (t == 0) startForeground(Notices.ID_LINK, n) else startForeground(Notices.ID_LINK, n, t)
         return try { begin(type); visible } catch (_: Exception) { try { begin(special) } catch (_: Exception) { stopSelf() }; false }
@@ -151,6 +154,7 @@ class MonitorService : LifecycleService() {
         val id = m.text("sessionId"); val kind = m.text("kind"); closeSession()
         if (!ready || (kind != "screen" && !usable(kind))) { app.live.send("session.stop") { put("sessionId", id); put("failed", true); put("reason", "The phone does not allow this right now.") }; return }
         sessionId = id; val live = app.live
+        ready = goForeground(true) || ready // re-assert the camera/mic foreground-service type right before opening the device
         publish(kind) // No custom notice; Android shows its own green dot (camera/mic) or cast icon (screen).
         if (kind == "screen") { pendingScreen = m; try { ScreenConsentActivity.request(this) } catch (_: Exception) { stopSession("The phone must be unlocked to approve screen sharing.", failed = true) }; return }
         sender = Sender(this, app.rtc, kind, m.text("facing"), m.text("quality"), m.flag("audio") && usable("microphone"), m["iceServers"], object : Sender.Events {
