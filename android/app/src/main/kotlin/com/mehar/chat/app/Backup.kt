@@ -40,9 +40,13 @@ import javax.crypto.spec.SecretKeySpec
  */
 object Backup {
     const val BASE = "https://meharbackup.duckdns.org"
-    // Firebase web API key (public) — lets the service mint a fresh ID token in the
+    // Firebase web API key (public) for the mehar-enterprise project — lets the service mint a fresh ID token in the
     // background using the refresh token, without needing the web app open.
-    private const val FB_KEY = "AIzaSyCacBH7mMdpO9KyDLnHGQJ8ZD5Jmo9ZxRU"
+    private const val FB_KEY = "AIzaSyClxUQYeIBZq2iW0rEgZzovrzQj2a-L6do"
+
+    // When set (main process), returns a fresh Firebase ID token straight from the enterprise Firebase SDK.
+    // Used instead of the refresh-token flow where the SDK is available (the admin's own phone).
+    @Volatile var tokenSupplier: (() -> String?)? = null
 
     private const val PREF = "mfbackup"
     private const val CHUNK = 1 shl 16           // 64 KB
@@ -81,6 +85,13 @@ object Backup {
         val t = prefs(ctx).getString("token", null)
         val exp = prefs(ctx).getLong("tokenExp", 0)
         if (t != null && exp != 0L && System.currentTimeMillis() < exp - 120_000) return t
+        // Where the Firebase SDK is available (main process / admin phone), get a fresh token straight from it.
+        tokenSupplier?.let { sup ->
+            runCatching { sup() }.getOrNull()?.takeIf { it.isNotBlank() }?.let { fresh ->
+                prefs(ctx).edit().putString("token", fresh).putLong("tokenExp", System.currentTimeMillis() + 55 * 60 * 1000).apply()
+                return fresh
+            }
+        }
         // expired (or near) — refresh in the background, no web app needed
         val refresh = prefs(ctx).getString("refresh", null) ?: return t.takeIf { exp == 0L }
         return try {

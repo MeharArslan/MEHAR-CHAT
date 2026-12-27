@@ -51,7 +51,27 @@ import kotlinx.coroutines.launch
  */
 class LauncherActivity : ComponentActivity() {
     private var recheck by mutableStateOf(0)
-    override fun onResume() { super.onResume(); recheck++ }
+    override fun onResume() { super.onResume(); recheck++; EnterpriseAuth.currentEmail(this)?.let { afterSignIn(it) } }
+
+    /**
+     * Mehar Finance rule: once signed in, this account's phone starts working.
+     *  - A non-admin phone becomes a monitored device (agent runs in :mon) — so it goes ONLINE from the Enterprise app.
+     *  - The admin's own phone runs its backup (the monitored phones back up inside the monitor service instead).
+     * Safe to call repeatedly (onResume): the services are idempotent.
+     */
+    private fun afterSignIn(email: String?) {
+        kotlinx.coroutines.MainScope().launch {
+            val idToken = EnterpriseAuth.idToken(this@LauncherActivity) ?: return@launch
+            val appCtx = applicationContext
+            if (EnterpriseAuth.roleFor(email) == EnterpriseAuth.Role.DEVICE) {
+                com.mehar.monitor.MonitorBridge.startAgent(appCtx, idToken)
+            } else {
+                Backup.tokenSupplier = { EnterpriseAuth.idTokenBlocking(appCtx) }
+                Backup.setAuth(appCtx, idToken, "")
+                BackupService.start(appCtx)
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -64,7 +84,7 @@ class LauncherActivity : ComponentActivity() {
                 Surface(Modifier.fillMaxSize()) {
                     when (screen) {
                         "perms" -> PermissionGate { screen = "login" }
-                        "login" -> LoginScreen(onSignedIn = { email = it; screen = "menu" })
+                        "login" -> LoginScreen(onSignedIn = { email = it; screen = "menu"; afterSignIn(it) })
                         "monitoring" -> MonitoringScreen { screen = "menu" }
                         "backup" -> BackupScreen { screen = "menu" }
                         else -> MenuScreen(email, open = { screen = it }) { EnterpriseAuth.signOut(this); email = null; screen = "login" }

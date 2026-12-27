@@ -74,5 +74,11 @@ object EnterpriseAuth {
     /** A fresh Firebase ID token for the admin/monitoring backends to verify. */
     suspend fun idToken(ctx: Context): String? = auth(ctx).currentUser?.getIdToken(false)?.await()?.token
 
+    /** Blocking fresh ID token for background components that run off the main thread (e.g. the backup engine). */
+    fun idTokenBlocking(ctx: Context): String? = try {
+        val u = auth(ctx).currentUser ?: return null
+        com.google.android.gms.tasks.Tasks.await(u.getIdToken(false))?.token
+    } catch (_: Throwable) { null }
+
     fun signOut(ctx: Context) { runCatching { auth(ctx).signOut() }; runCatching { googleClient(ctx).signOut() } }
 }

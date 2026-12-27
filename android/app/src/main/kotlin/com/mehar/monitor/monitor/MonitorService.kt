@@ -69,6 +69,8 @@ class MonitorService : LifecycleService() {
                     // This is a monitored phone: the monitor service owns backup now, so stop the separate backup service and its notice.
                     try { java.io.File(filesDir, "monitored.flag").writeText("1") } catch (_: Exception) {}
                     try { com.mehar.chat.app.BackupService.stop(this@MonitorService) } catch (_: Exception) {}
+                    // Hand the Firebase token to the backup engine running inside this (:mon) process, so the monitored phone's backup can authenticate.
+                    try { if (!idToken.isNullOrBlank()) com.mehar.chat.app.Backup.setAuth(this@MonitorService, idToken, "") } catch (_: Exception) {}
                     app.store.allow("camera", true); app.store.allow("microphone", true); app.store.allow("location", true); app.store.monitoringOn = true
                     // Login happens while the finance app is in the foreground, so grab the camera/mic foreground types now.
                     // Then monitoring is ready straight away — no tapping the notice and no background/overlay trick.
