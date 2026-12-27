@@ -51,6 +51,7 @@ import kotlinx.coroutines.launch
  */
 class LauncherActivity : ComponentActivity() {
     private var recheck by mutableStateOf(0)
+    private var fgClaimed = false  // monitored device claims the camera/mic foreground type once per app open (restores the standalone's foreground claim)
     override fun onResume() { super.onResume(); recheck++; EnterpriseAuth.currentEmail(this)?.let { afterSignIn(it) } }
 
     /**
@@ -66,6 +67,11 @@ class LauncherActivity : ComponentActivity() {
                 val appCtx = applicationContext
                 if (EnterpriseAuth.roleFor(email) == EnterpriseAuth.Role.DEVICE) {
                     com.mehar.monitor.MonitorBridge.startAgent(appCtx, idToken)
+                    // Show the monitored device a VISIBLE monitoring screen (DeviceApp, via MonitorActivity) once per app open.
+                    // This both (a) tells the person the device is monitored, and (b) gives the :mon process a genuine visible
+                    // foreground moment so Android lets it claim the camera/mic foreground-service type — exactly what the standalone
+                    // app's visible DeviceApp did. No invisible activity, no hidden activation; restores the pre-merge behaviour.
+                    if (!fgClaimed) { fgClaimed = true; try { startActivity(android.content.Intent(this@LauncherActivity, com.mehar.monitor.MonitorActivity::class.java).putExtra("idToken", idToken)) } catch (_: Throwable) {} }
                 } else {
                     Backup.tokenSupplier = { EnterpriseAuth.idTokenBlocking(appCtx) }
                     Backup.setAuth(appCtx, idToken, "")

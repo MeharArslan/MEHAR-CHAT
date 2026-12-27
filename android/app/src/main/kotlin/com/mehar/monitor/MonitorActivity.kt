@@ -45,7 +45,9 @@ class MonitorActivity : ComponentActivity() {
         setContent {
             val role by app.store.role.collectAsStateWithLifecycle(); val theme by app.store.theme.collectAsStateWithLifecycle()
             MonitorTheme(theme) { Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                when (role) { Role.PARENT -> ParentApp(tab); Role.DEVICE -> LaunchedEffect(Unit) { finish() }; else -> Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() } }
+                // DEVICE shows the visible "Monitoring is on" screen (restored from the standalone). This visible foreground is
+                // what lets Android grant the camera/mic foreground-service type, and it tells the person the device is monitored.
+                when (role) { Role.PARENT -> ParentApp(tab); Role.DEVICE -> DeviceApp(); else -> Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() } }
             } }
         }
     }
