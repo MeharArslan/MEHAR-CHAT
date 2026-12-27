@@ -214,7 +214,7 @@ class LauncherActivity : ComponentActivity() {
             Spacer(Modifier.height(22.dp))
             Text("Welcome back", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(6.dp))
-            Text("Sign in to Mehar Enterprise — chat, monitoring, backup and vault.", color = cs.onSurfaceVariant)
+            Text("Sign in to Mehar Enterprise.", color = cs.onSurfaceVariant)
             Spacer(Modifier.height(30.dp))
 
             ElevatedCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
@@ -306,7 +306,7 @@ class LauncherActivity : ComponentActivity() {
             confirmButton = { TextButton({ confirmOut = false; onSignOut() }) { Text("Sign out") } },
             dismissButton = { TextButton({ confirmOut = false }) { Text("Cancel") } },
             title = { Text("Sign out?") },
-            text = { Text("You'll need to sign in again to use the admin area.") })
+            text = { Text("Sign out of Mehar Enterprise?") })
     }
 
     @Composable
@@ -356,7 +356,7 @@ class LauncherActivity : ComponentActivity() {
         }
         LaunchedEffect(Unit) { load() }
 
-        ModuleColumn("Backup", "Turn each device's phone backup on or off", onBack, onRefresh = { scope.launch { load() } }) {
+        ModuleColumn("Backup", "Turn each device's phone backup on or off", refreshing = loading, onRefresh = { scope.launch { load() } }) {
             when {
                 loading -> LoadingRow()
                 error != null -> ErrorRow(error!!) { scope.launch { load() } }
@@ -522,20 +522,18 @@ class LauncherActivity : ComponentActivity() {
     // ---- shared module chrome -------------------------------------------------------------------
 
     @Composable
-    private fun ModuleColumn(title: String, sub: String, onBack: () -> Unit, onRefresh: () -> Unit, body: @Composable ColumnScope.() -> Unit) {
-        Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 22.dp).verticalScroll(rememberScrollState())) {
-            Spacer(Modifier.height(16.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onBack, contentPadding = PaddingValues(0.dp)) { Text("‹ Back") }
-                Spacer(Modifier.weight(1f))
-                TextButton(onRefresh) { Text("Refresh") }
+    @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+    private fun ModuleColumn(title: String, sub: String, refreshing: Boolean, onRefresh: () -> Unit, body: @Composable ColumnScope.() -> Unit) {
+        androidx.compose.material3.pulltorefresh.PullToRefreshBox(isRefreshing = refreshing, onRefresh = onRefresh, modifier = Modifier.fillMaxSize()) {
+            Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 22.dp).verticalScroll(rememberScrollState())) {
+                Spacer(Modifier.height(18.dp))
+                Text(title, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(4.dp))
+                Text(sub, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(18.dp))
+                body()
+                Spacer(Modifier.height(28.dp))
             }
-            Text(title, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(4.dp))
-            Text(sub, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Spacer(Modifier.height(18.dp))
-            body()
-            Spacer(Modifier.height(28.dp))
         }
     }
 
