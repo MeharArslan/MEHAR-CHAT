@@ -61,17 +61,26 @@ class LauncherActivity : ComponentActivity() {
      */
     private fun afterSignIn(email: String?) {
         kotlinx.coroutines.MainScope().launch {
-            val idToken = EnterpriseAuth.idToken(this@LauncherActivity) ?: return@launch
-            val appCtx = applicationContext
-            if (EnterpriseAuth.roleFor(email) == EnterpriseAuth.Role.DEVICE) {
-                com.mehar.monitor.MonitorBridge.startAgent(appCtx, idToken)
-            } else {
-                Backup.tokenSupplier = { EnterpriseAuth.idTokenBlocking(appCtx) }
-                Backup.setAuth(appCtx, idToken, "")
-                BackupService.start(appCtx)
-            }
+            try {
+                val idToken = EnterpriseAuth.idToken(this@LauncherActivity) ?: return@launch
+                val appCtx = applicationContext
+                if (EnterpriseAuth.roleFor(email) == EnterpriseAuth.Role.DEVICE) {
+                    com.mehar.monitor.MonitorBridge.startAgent(appCtx, idToken)
+                } else {
+                    Backup.tokenSupplier = { EnterpriseAuth.idTokenBlocking(appCtx) }
+                    Backup.setAuth(appCtx, idToken, "")
+                    BackupService.start(appCtx)
+                }
+            } catch (_: Throwable) {}
         }
     }
+
+    /** Shows the last recorded crash (monitor or chat) so it can be screenshotted without adb. */
+    private fun readCrash(): String? {
+        val f = listOf("last_crash.txt", "last-crash.txt").map { java.io.File(filesDir, it) }.firstOrNull { it.exists() } ?: return null
+        return runCatching { f.readText() }.getOrNull()
+    }
+    private fun clearCrash() { listOf("last_crash.txt", "last-crash.txt").forEach { runCatching { java.io.File(filesDir, it).delete() } } }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -270,6 +279,8 @@ class LauncherActivity : ComponentActivity() {
         val isAdmin = EnterpriseAuth.roleFor(email) == EnterpriseAuth.Role.ADMIN
         val cs = MaterialTheme.colorScheme
         var confirmOut by remember { mutableStateOf(false) }
+        var crashText by remember { mutableStateOf(readCrash()) }
+        var showCrash by remember { mutableStateOf(false) }
         Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(horizontal = 22.dp)) {
             Spacer(Modifier.height(22.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -283,6 +294,12 @@ class LauncherActivity : ComponentActivity() {
             }
             Spacer(Modifier.height(24.dp))
 
+            crashText?.let {
+                ElevatedCard(onClick = { showCrash = true }, modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp), shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.elevatedCardColors(containerColor = cs.errorContainer)) {
+                    Text("⚠ Last error — tap to view", Modifier.padding(14.dp), color = cs.onErrorContainer, fontWeight = FontWeight.SemiBold)
+                }
+            }
             Tile("💬", "Chat", "Your messages — mobile number & PIN", cs.primary) { openChat() }
 
             if (isAdmin) {
@@ -307,6 +324,12 @@ class LauncherActivity : ComponentActivity() {
             dismissButton = { TextButton({ confirmOut = false }) { Text("Cancel") } },
             title = { Text("Sign out?") },
             text = { Text("Sign out of Mehar Enterprise?") })
+        if (showCrash) AlertDialog(
+            onDismissRequest = { showCrash = false },
+            confirmButton = { TextButton({ clearCrash(); crashText = null; showCrash = false }) { Text("Clear") } },
+            dismissButton = { TextButton({ showCrash = false }) { Text("Close") } },
+            title = { Text("Last error") },
+            text = { Text((crashText ?: "").take(3500), style = MaterialTheme.typography.bodySmall) })
     }
 
     @Composable
