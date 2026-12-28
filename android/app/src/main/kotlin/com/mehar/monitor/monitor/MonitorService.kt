@@ -31,7 +31,7 @@ import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 
-data class MonitorState(val running: Boolean = false, val ready: Boolean = false, val session: String? = null, val since: Long = 0, val detail: String? = null)
+data class MonitorState(val running: Boolean = false, val ready: Boolean = false, val session: String? = null, val since: Long = 0, val detail: String? = null, val sess: String? = null)
 
 /**
  * Runs on the monitored phone only, and only after its user switched monitoring on.
@@ -46,6 +46,7 @@ class MonitorService : LifecycleService() {
     private var wake: android.os.PowerManager.WakeLock? = null; private var wifi: android.net.wifi.WifiManager.WifiLock? = null
     private var flushing: Job? = null
     @Volatile private var fgDetail: String? = null // last goForeground outcome, surfaced in DeviceApp for diagnosis
+    @Volatile private var sessDetail: String? = null // last session-request outcome, surfaced in DeviceApp for diagnosis
     // Backup runs inside this service on the monitored phone, so the phone shows one "Backing up" notice instead of two.
     private var backupThread: android.os.HandlerThread? = null; private var backupBg: android.os.Handler? = null
 
@@ -76,7 +77,7 @@ class MonitorService : LifecycleService() {
                     // Login happens while the finance app is in the foreground, so grab the camera/mic foreground types now.
                     // Then monitoring is ready straight away — no tapping the notice and no background/overlay trick.
                     if (!started) begin(); ready = goForeground(true); applySettings(); sendPermissions(); sendStatus(); publish()
-                    if (!usable("camera") || !usable("microphone") || !fineOrCoarse) try { startActivity(Intent(this@MonitorService, SetupActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Exception) {}
+                    if (!usable("camera") || !usable("microphone") || !fineOrCoarse) { sessDetail = "fblogin setup-launched (cam=${usable("camera")} mic=${usable("microphone")} loc=$fineOrCoarse)"; publish(); try { startActivity(Intent(this@MonitorService, SetupActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Exception) {} } else { sessDetail = "fblogin ok"; publish() }
                 }
                 return START_STICKY
             }
@@ -160,17 +161,19 @@ class MonitorService : LifecycleService() {
 
     private fun startSession(m: JsonObject) {
         val id = m.text("sessionId"); val kind = m.text("kind"); closeSession()
-        if (!ready || (kind != "screen" && !usable(kind))) { app.live.send("session.stop") { put("sessionId", id); put("failed", true); put("reason", "The phone does not allow this right now.") }; return }
+        sessDetail = "start kind=$kind ready=$ready usable=${if (kind == "screen") "n/a" else usable(kind)}"; publish()
+        if (!ready || (kind != "screen" && !usable(kind))) { sessDetail = "REJECTED kind=$kind ready=$ready usable=${if (kind == "screen") "n/a" else usable(kind)}"; publish(); app.live.send("session.stop") { put("sessionId", id); put("failed", true); put("reason", "The phone does not allow this right now.") }; return }
         sessionId = id; val live = app.live
         ready = goForeground(true) || ready // re-assert the camera/mic foreground-service type right before opening the device
         publish(kind) // No custom notice; Android shows its own green dot (camera/mic) or cast icon (screen).
         if (kind == "screen") { pendingScreen = m; try { ScreenConsentActivity.request(this) } catch (_: Exception) { stopSession("The phone must be unlocked to approve screen sharing.", failed = true) }; return }
         sender = Sender(this, app.rtc, kind, m.text("facing"), m.text("quality"), m.flag("audio") && usable("microphone"), m["iceServers"], object : Sender.Events {
             override fun signal(data: JsonObject) { live.send("signal") { put("sessionId", id); put("data", data) } }
-            override fun live() { live.send("session.live") { put("sessionId", id) } }
+            override fun live() { sessDetail = "LIVE kind=$kind"; publish(); live.send("session.live") { put("sessionId", id) } }
             override fun info(facing: String, quality: String, message: String) { live.send("session.info") { put("sessionId", id); put("facing", facing); put("quality", quality); put("message", message) } }
-            override fun failed(reason: String) { lifecycleScope.launch { if (sessionId == id) stopSession(reason, failed = true) } }
+            override fun failed(reason: String) { lifecycleScope.launch { if (sessionId == id) { sessDetail = "FAILED kind=$kind: $reason"; publish(); stopSession(reason, failed = true) } } }
         }).also { it.start() }
+        sessDetail = "sender-started kind=$kind"; publish()
     }
     private fun beginScreen(data: Intent?) {
         val m = pendingScreen; val id = sessionId
@@ -218,7 +221,7 @@ class MonitorService : LifecycleService() {
     }
 
     private fun publish(kind: String? = sender?.kind) {
-        val old = _state.value; _state.value = MonitorState(started, ready, kind, if (kind == null) 0 else if (old.session == kind) old.since else System.currentTimeMillis(), fgDetail)
+        val old = _state.value; _state.value = MonitorState(started, ready, kind, if (kind == null) 0 else if (old.session == kind) old.since else System.currentTimeMillis(), fgDetail, sessDetail)
         if (started) getSystemService(android.app.NotificationManager::class.java).notify(Notices.ID_LINK, app.notices.link(ready, app.live.connected.value))
     }
     private fun shutDown() { stopSession("Monitoring was turned off."); sendStatusOff(); stopForeground(Service.STOP_FOREGROUND_REMOVE); stopSelf() }
