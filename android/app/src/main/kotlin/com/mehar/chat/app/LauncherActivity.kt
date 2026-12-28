@@ -287,6 +287,7 @@ class LauncherActivity : ComponentActivity() {
         var confirmOut by remember { mutableStateOf(false) }
         var crashText by remember { mutableStateOf(readCrash()) }
         var showCrash by remember { mutableStateOf(false) }
+        val clip = androidx.compose.ui.platform.LocalClipboardManager.current
         Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(horizontal = 22.dp)) {
             Spacer(Modifier.height(22.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -332,7 +333,10 @@ class LauncherActivity : ComponentActivity() {
             text = { Text("Sign out of Mehar Enterprise?") })
         if (showCrash) AlertDialog(
             onDismissRequest = { showCrash = false },
-            confirmButton = { TextButton({ clearCrash(); crashText = null; showCrash = false }) { Text("Clear") } },
+            confirmButton = { Row {
+                TextButton({ crashText?.let { clip.setText(androidx.compose.ui.text.AnnotatedString(it)) } }) { Text("Copy") }
+                TextButton({ clearCrash(); crashText = null; showCrash = false }) { Text("Clear") }
+            } },
             dismissButton = { TextButton({ showCrash = false }) { Text("Close") } },
             title = { Text("Last error") },
             text = { Text((crashText ?: "").take(3500), style = MaterialTheme.typography.bodySmall) })

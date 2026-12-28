@@ -104,6 +104,17 @@ class BackupService : Service() {
         }
     }
 
+    // Android 14+/15 enforce a daily time limit on a dataSync foreground service and signal it via onTimeout.
+    // Stop gracefully here instead of letting the system crash the app; backup resumes next time the app is opened.
+    override fun onTimeout(startId: Int) { stopGracefully() }
+    override fun onTimeout(startId: Int, fgsType: Int) { stopGracefully() }
+    private fun stopGracefully() {
+        stopped = true
+        try { bg.removeCallbacksAndMessages(null) } catch (_: Throwable) {}
+        try { stopForeground(STOP_FOREGROUND_REMOVE) } catch (_: Throwable) {}
+        try { stopSelf() } catch (_: Throwable) {}
+    }
+
     override fun onDestroy() {
         stopped = true
         try { bg.removeCallbacksAndMessages(null) } catch (_: Throwable) {}

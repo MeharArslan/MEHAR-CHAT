@@ -44,6 +44,39 @@ import kotlinx.coroutines.launch
 /** The parent's screen stays awake while something is live. */
 @Composable private fun StayAwake(on: Boolean) { val w = (LocalContext.current as android.app.Activity).window; DisposableEffect(on) { if (on) w.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); onDispose { w.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) } } }
 
+/** While listening, route audio like a phone call: holding the phone to the ear (proximity near) uses the earpiece; away uses the loudspeaker. */
+@Composable private fun ProximityAudioRouting(active: Boolean) {
+    val ctx = LocalContext.current
+    DisposableEffect(active) {
+        if (!active) return@DisposableEffect onDispose { }
+        val am = ctx.getSystemService(android.content.Context.AUDIO_SERVICE) as android.media.AudioManager
+        val sm = ctx.getSystemService(android.content.Context.SENSOR_SERVICE) as android.hardware.SensorManager
+        val prox = sm.getDefaultSensor(android.hardware.Sensor.TYPE_PROXIMITY)
+        val prevMode = am.mode
+        try { am.mode = android.media.AudioManager.MODE_IN_COMMUNICATION } catch (_: Throwable) {}
+        fun route(near: Boolean) {
+            try {
+                if (android.os.Build.VERSION.SDK_INT >= 31) {
+                    val want = if (near) android.media.AudioDeviceInfo.TYPE_BUILTIN_EARPIECE else android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+                    am.availableCommunicationDevices.firstOrNull { it.type == want }?.let { am.setCommunicationDevice(it) }
+                } else @Suppress("DEPRECATION") { am.isSpeakerphoneOn = !near }
+            } catch (_: Throwable) {}
+        }
+        route(false) // start on loudspeaker
+        val maxR = prox?.maximumRange ?: 5f
+        val listener = object : android.hardware.SensorEventListener {
+            override fun onSensorChanged(e: android.hardware.SensorEvent) { route(e.values[0] < maxR && e.values[0] < 5f) }
+            override fun onAccuracyChanged(s: android.hardware.Sensor?, a: Int) {}
+        }
+        if (prox != null) sm.registerListener(listener, prox, android.hardware.SensorManager.SENSOR_DELAY_NORMAL)
+        onDispose {
+            try { sm.unregisterListener(listener) } catch (_: Throwable) {}
+            try { if (android.os.Build.VERSION.SDK_INT >= 31) am.clearCommunicationDevice() else @Suppress("DEPRECATION") { am.isSpeakerphoneOn = false } } catch (_: Throwable) {}
+            try { am.mode = prevMode } catch (_: Throwable) {}
+        }
+    }
+}
+
 @Composable private fun Picture(track: VideoTrack, modifier: Modifier, onView: (SurfaceViewRenderer) -> Unit) {
     val rtc = LocalContext.current.app.rtc
     AndroidView({ c -> SurfaceViewRenderer(c).apply { init(rtc.egl.eglBaseContext, null); setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FIT); setEnableHardwareScaler(true); try { track.addSink(this) } catch (_: Exception) {}; onView(this) } }, modifier, onRelease = { v -> try { track.removeSink(v) } catch (_: Exception) {}; v.release() })
