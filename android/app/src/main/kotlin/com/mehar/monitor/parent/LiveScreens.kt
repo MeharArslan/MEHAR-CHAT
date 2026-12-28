@@ -99,6 +99,7 @@ import kotlinx.coroutines.launch
                     s.phase == Phase.IDLE -> Column(Modifier.padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         Icon(if (d.can("camera")) Icons.Rounded.Videocam else Icons.Rounded.VideocamOff, null, Modifier.size(46.dp), tint = Color(0xFF9DADC6)); Spacer(Modifier.height(14.dp))
                         Text(s.problem ?: when { !d.can("camera") -> "Camera access is off on ${d.name}. Only the person using it can switch it on."; !d.online -> "${d.name} is offline. Last seen ${ago(d.lastSeen)}."; else -> "${d.name} will show a notification as soon as you start." }, color = Color.White, textAlign = TextAlign.Center)
+                        s.dbg?.let { Spacer(Modifier.height(10.dp)); Text("dbg: $it", color = Color(0xFF9DADC6), textAlign = TextAlign.Center, style = MaterialTheme.typography.bodySmall) }
                     }
                     !live || s.videos.isEmpty() -> CircularProgressIndicator(color = Color.White)
                 }
@@ -133,6 +134,7 @@ import kotlinx.coroutines.launch
             Box(Modifier.size(112.dp).clip(CircleShape).background(if (live) col.live else MaterialTheme.colorScheme.surfaceContainerHigh), Alignment.Center) { if (s.phase == Phase.STARTING) CircularProgressIndicator() else Icon(Icons.Rounded.Mic, null, Modifier.size(48.dp), tint = if (live) Color.White else MaterialTheme.colorScheme.onSurfaceVariant) }
             Spacer(Modifier.height(18.dp)); Text(if (s.since > 0) clock(now() - s.since) else "0:00", style = MaterialTheme.typography.displaySmall); Spacer(Modifier.height(8.dp))
             if (s.phase == Phase.IDLE) Text(s.problem ?: when { !d.can("microphone") -> "Microphone access is off on ${d.name}. Only the person using it can switch it on."; !d.online -> "${d.name} is offline. Last seen ${ago(d.lastSeen)}."; else -> "Sound only. The camera stays off, and ${d.name} shows a notification." }, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center) else HealthPill(s.health, s.phase)
+            s.dbg?.let { Spacer(Modifier.height(8.dp)); Text("dbg: $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center) }
         } } }
         item { if (s.phase == Phase.IDLE) BigButton("Start listening", enabled = d.online && d.can("microphone")) { vm.start(d.id, d.name, "microphone") } else Column {
             Row(Modifier.fillMaxWidth().padding(bottom = 16.dp), Arrangement.SpaceEvenly) { Control(if (s.muted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp, if (s.muted) "Muted" else "Sound") { vm.mute(!s.muted) }; Control(Icons.Rounded.FiberManualRecord, if (s.recordingSince > 0) "Stop ${clock(now() - s.recordingSince)}" else "Record", on = s.recordingSince > 0, enabled = live) { vm.toggleRecording() } }
