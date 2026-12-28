@@ -116,6 +116,7 @@ private fun Context.openSettings() = startActivity(Intent(Settings.ACTION_APPLIC
         } }
         item("main") { Panel {
             Line(Icons.Rounded.Shield, if (on) "Monitoring is on" else "Monitoring is off", "Linked to ${app.store.name}${self?.parentEmail?.let { "\n$it" } ?: ""}", if (on) signals.good else MaterialTheme.colorScheme.outline) { Switch(on, { setOn(it) }) }
+            if (on) state.detail?.let { d -> Spacer(Modifier.height(8.dp)); Text((if (state.ready) "Camera/mic: ready" else "Camera/mic: limited") + "\n" + d, style = MaterialTheme.typography.bodySmall, color = if (state.ready) signals.good else signals.warn) }
         } }
         item("h1") { Heading("What your parent can use") }
         items(features, { it.key }) { f ->

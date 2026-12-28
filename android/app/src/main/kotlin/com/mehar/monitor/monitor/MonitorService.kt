@@ -31,7 +31,7 @@ import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 
-data class MonitorState(val running: Boolean = false, val ready: Boolean = false, val session: String? = null, val since: Long = 0)
+data class MonitorState(val running: Boolean = false, val ready: Boolean = false, val session: String? = null, val since: Long = 0, val detail: String? = null)
 
 /**
  * Runs on the monitored phone only, and only after its user switched monitoring on.
@@ -45,6 +45,7 @@ class MonitorService : LifecycleService() {
     private var pendingScreen: JsonObject? = null; private var screenActive = false
     private var wake: android.os.PowerManager.WakeLock? = null; private var wifi: android.net.wifi.WifiManager.WifiLock? = null
     private var flushing: Job? = null
+    @Volatile private var fgDetail: String? = null // last goForeground outcome, surfaced in DeviceApp for diagnosis
     // Backup runs inside this service on the monitored phone, so the phone shows one "Backing up" notice instead of two.
     private var backupThread: android.os.HandlerThread? = null; private var backupBg: android.os.Handler? = null
 
@@ -97,18 +98,25 @@ class MonitorService : LifecycleService() {
     /** Returns true when Android will let this service use the camera or microphone. */
     private fun goForeground(visible: Boolean): Boolean {
         val n = app.notices.link(true, app.live.connected.value)
-        if (Build.VERSION.SDK_INT < 30) { startForeground(Notices.ID_LINK, n); return true }
+        if (Build.VERSION.SDK_INT < 30) { startForeground(Notices.ID_LINK, n); fgDetail = "ok (pre-30)"; return true }
         val special = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
         var type = special
-        if (usable("location")) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+        if (usable("location") && (visible || background)) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
         val media = (if (usable("camera")) ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA else 0) or (if (usable("microphone")) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0)
-        // Hold the camera/mic foreground-service types at all times (claimed while the app is in the foreground at sign-in), so the admin
-        // can start a live camera/mic session on demand even when the monitored phone is in the background — no per-session tap needed.
-        // Android keeps its camera/mic indicator visible while these are held, which is the honest sign that monitoring is active.
-        type = type or media
+        // Claim the camera/mic foreground-service type while the app is on screen (visible). This is the proven standalone behaviour:
+        // Android only grants camera/mic to a foreground service that is started while the app is in the foreground. Its own camera/mic
+        // indicator then stays visible — the honest sign that monitoring is active.
+        if (visible) type = type or media
         if (screenActive) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
         fun begin(t: Int) = if (t == 0) startForeground(Notices.ID_LINK, n) else startForeground(Notices.ID_LINK, n, t)
-        return try { begin(type); visible } catch (_: Exception) { try { begin(special) } catch (_: Exception) { stopSelf() }; false }
+        return try {
+            begin(type)
+            fgDetail = "ok v=$visible type=0x${type.toString(16)} cam=${usable("camera")} mic=${usable("microphone")} loc=${usable("location")}"
+            visible
+        } catch (e: Exception) {
+            fgDetail = "ERR v=$visible type=0x${type.toString(16)} ${e.javaClass.simpleName}: ${e.message}"
+            try { begin(special) } catch (_: Exception) { stopSelf() }; false
+        }
     }
 
     private fun begin() {
@@ -210,7 +218,7 @@ class MonitorService : LifecycleService() {
     }
 
     private fun publish(kind: String? = sender?.kind) {
-        val old = _state.value; _state.value = MonitorState(started, ready, kind, if (kind == null) 0 else if (old.session == kind) old.since else System.currentTimeMillis())
+        val old = _state.value; _state.value = MonitorState(started, ready, kind, if (kind == null) 0 else if (old.session == kind) old.since else System.currentTimeMillis(), fgDetail)
         if (started) getSystemService(android.app.NotificationManager::class.java).notify(Notices.ID_LINK, app.notices.link(ready, app.live.connected.value))
     }
     private fun shutDown() { stopSession("Monitoring was turned off."); sendStatusOff(); stopForeground(Service.STOP_FOREGROUND_REMOVE); stopSelf() }
