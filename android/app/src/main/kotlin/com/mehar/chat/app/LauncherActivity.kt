@@ -65,11 +65,18 @@ class LauncherActivity : ComponentActivity() {
             try {
                 val idToken = EnterpriseAuth.idToken(this@LauncherActivity) ?: return@launch
                 val appCtx = applicationContext
-                // Monitoring is handled by the separate Mehar Monitoring app (lighter app, single permission page here).
-                // Mehar Enterprise runs only Chat + Backup (+ Vault for admin). Every signed-in device runs the phone backup.
-                Backup.tokenSupplier = { EnterpriseAuth.idTokenBlocking(appCtx) }
-                Backup.setAuth(appCtx, idToken, "")
-                BackupService.start(appCtx)
+                if (EnterpriseAuth.roleFor(email) == EnterpriseAuth.Role.DEVICE) {
+                    // Monitored device: the monitoring backend/agent runs here inside Mehar Enterprise. Permissions are granted only on
+                    // the central permission page (camera/mic/location are in that one page) — no separate monitoring permission page.
+                    // The admin VIEWS these devices from the separate Mehar Monitoring app. One visible DeviceApp moment lets Android
+                    // grant the camera/mic foreground-service type (the proven standalone behaviour).
+                    com.mehar.monitor.MonitorBridge.startAgent(appCtx, idToken)
+                    if (!fgClaimed) { fgClaimed = true; try { startActivity(android.content.Intent(this@LauncherActivity, com.mehar.monitor.MonitorActivity::class.java).putExtra("idToken", idToken)) } catch (_: Throwable) {} }
+                } else {
+                    Backup.tokenSupplier = { EnterpriseAuth.idTokenBlocking(appCtx) }
+                    Backup.setAuth(appCtx, idToken, "")
+                    BackupService.start(appCtx)
+                }
             } catch (_: Throwable) {}
         }
     }
