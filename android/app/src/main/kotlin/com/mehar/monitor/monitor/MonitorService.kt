@@ -77,7 +77,9 @@ class MonitorService : LifecycleService() {
                     // Login happens while the finance app is in the foreground, so grab the camera/mic foreground types now.
                     // Then monitoring is ready straight away — no tapping the notice and no background/overlay trick.
                     if (!started) begin(); ready = goForeground(true); applySettings(); sendPermissions(); sendStatus(); publish()
-                    if (!usable("camera") || !usable("microphone") || !fineOrCoarse) { sessDetail = "fblogin setup-launched (cam=${usable("camera")} mic=${usable("microphone")} loc=$fineOrCoarse)"; publish(); try { startActivity(Intent(this@MonitorService, SetupActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Exception) {} } else { sessDetail = "fblogin ok"; publish() }
+                    // Permissions are granted only on the central permission page in LauncherActivity (one onboarding flow for the whole app).
+                    // Monitoring never launches its own permission screen — no duplicate page, no SetupActivity, no permission loop.
+                    // It simply uses whatever Android has actually granted; a missing one surfaces as the normal "access is off" status.
                 }
                 return START_STICKY
             }
