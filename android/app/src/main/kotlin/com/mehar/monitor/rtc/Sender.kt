@@ -33,7 +33,7 @@ class Sender(private val c: Context, private val rtc: Rtc, val kind: String, pri
 
     private class Cam(var name: String, val capturer: CameraVideoCapturer, val helper: SurfaceTextureHelper, val source: VideoSource, val track: VideoTrack, val out: RtpSender)
 
-    private val ui = Handler(Looper.getMainLooper()); private var closed = false; private var wasLive = false
+    private val ui = Handler(Looper.getMainLooper()); private var closed = false; private var wasLive = false; private var fails = 0
     private var quality = Quality.of(quality); private val cams = ArrayList<Cam>()
     private var mic: AudioTrack? = null; private var micSource: AudioSource? = null
     private var screen: VideoCapturer? = null; private var screenHelper: SurfaceTextureHelper? = null; private var screenSource: VideoSource? = null; private var screenOut: RtpSender? = null
@@ -125,9 +125,9 @@ class Sender(private val c: Context, private val rtc: Rtc, val kind: String, pri
     private fun onState(s: PeerConnection.PeerConnectionState) {
         if (closed) return; ui.removeCallbacks(retry)
         when (s) {
-            PeerConnection.PeerConnectionState.CONNECTED -> { applyBitrate(); if (!wasLive) { wasLive = true; events.live() } }
+            PeerConnection.PeerConnectionState.CONNECTED -> { fails = 0; applyBitrate(); if (!wasLive) { wasLive = true; events.live() } }
             PeerConnection.PeerConnectionState.DISCONNECTED -> ui.postDelayed(retry, 4_000)
-            PeerConnection.PeerConnectionState.FAILED -> ui.postDelayed(retry, 500)
+            PeerConnection.PeerConnectionState.FAILED -> { if (++fails > 6) events.failed("The connection could not be established.") else ui.postDelayed(retry, 500) }
             else -> {}
         }
     }
@@ -138,6 +138,7 @@ class Sender(private val c: Context, private val rtc: Rtc, val kind: String, pri
         pc?.dispose()
         try { screen?.stopCapture() } catch (_: InterruptedException) {}
         screen?.dispose(); screenHelper?.dispose(); screenSource?.dispose(); screen = null
-        cams.forEach { it.capturer.dispose(); it.helper.dispose(); it.source.dispose() }; cams.clear(); micSource?.dispose(); mic = null
+        cams.forEach { it.capturer.dispose(); try { it.track.dispose() } catch (_: Exception) {}; it.helper.dispose(); it.source.dispose() }; cams.clear()
+        try { mic?.dispose() } catch (_: Exception) {}; mic = null; micSource?.dispose(); micSource = null
     }
 }
