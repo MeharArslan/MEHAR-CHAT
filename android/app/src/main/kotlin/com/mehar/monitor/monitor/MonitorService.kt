@@ -155,7 +155,9 @@ class MonitorService : LifecycleService() {
             "session.start" -> startSession(m)
             "signal" -> if (m.text("sessionId") == sessionId) (m["data"] as? JsonObject)?.let { sender?.onSignal(it) }
             "session.control" -> if (m.text("sessionId") == sessionId) when (m.text("action")) { "switch" -> sender?.switchCamera(m.text("value")); "quality" -> sender?.setQuality(m.text("value")); "restart" -> sender?.restart() }
-            "session.restart" -> if (m.text("sessionId") == sessionId) sender?.restart() else app.live.send("session.stop") { put("sessionId", m.text("sessionId")) }
+            // Restart only our own live session. A restart for an unknown session (e.g. after a brief socket reconnect) is ignored
+            // rather than answered with a bare session.stop, which the parent would otherwise read as "the person stopped it".
+            "session.restart" -> if (m.text("sessionId") == sessionId && sender != null) sender?.restart()
             "session.ended" -> if (m.text("sessionId") == sessionId) closeSession()
             "unlinked" -> app.signedOut()
         }
