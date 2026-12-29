@@ -13,7 +13,6 @@ import androidx.lifecycle.lifecycleScope
 import com.mehar.monitor.app
 import com.mehar.monitor.MonitorLogin
 import com.mehar.monitor.data.Role
-import com.mehar.monitor.SetupActivity
 import com.mehar.monitor.data.Perm
 import com.mehar.monitor.data.PlaceRow
 import com.mehar.monitor.data.flag
@@ -31,7 +30,7 @@ import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 
-data class MonitorState(val running: Boolean = false, val ready: Boolean = false, val session: String? = null, val since: Long = 0, val detail: String? = null, val sess: String? = null)
+data class MonitorState(val running: Boolean = false, val ready: Boolean = false, val session: String? = null, val since: Long = 0)
 
 /**
  * Runs on the monitored phone only, and only after its user switched monitoring on.
@@ -45,9 +44,6 @@ class MonitorService : LifecycleService() {
     private var pendingScreen: JsonObject? = null; private var screenActive = false
     private var wake: android.os.PowerManager.WakeLock? = null; private var wifi: android.net.wifi.WifiManager.WifiLock? = null
     private var flushing: Job? = null
-    @Volatile private var fgDetail: String? = null // last goForeground outcome, surfaced in DeviceApp for diagnosis
-    @Volatile private var sessDetail: String? = null // last session-request outcome, surfaced in DeviceApp for diagnosis
-    // Backup runs inside this service on the monitored phone, so the phone shows one "Backing up" notice instead of two.
     private var backupThread: android.os.HandlerThread? = null; private var backupBg: android.os.Handler? = null
 
     override fun onCreate() {
@@ -62,24 +58,19 @@ class MonitorService : LifecycleService() {
             OFF -> { app.store.monitoringOn = false; goForeground(false); shutDown(); return START_NOT_STICKY }
             SCREEN_OK -> { @Suppress("DEPRECATION") val data = intent.getParcelableExtra<Intent>(SCREEN_DATA); beginScreen(data); return START_STICKY }
             SCREEN_NO -> { stopSession("Screen sharing was not allowed.", failed = true); return START_STICKY }
+            // Glue: a monitored phone signs in through Mehar Chat; this hands the Firebase token to the monitor and turns monitoring on.
+            // Permissions come only from the central permission page in Mehar Chat — no separate monitoring permission screen.
             "fblogin" -> {
-                ready = goForeground(false) // show the required notice within the start window, before any network
+                ready = goForeground(false)
                 val idToken = intent.getStringExtra("idToken")
                 lifecycleScope.launch {
                     val role = MonitorLogin.ensure(this@MonitorService, idToken)
                     if (role != Role.DEVICE) { goForeground(false); shutDown(); return@launch }
-                    // This is a monitored phone: the monitor service owns backup now, so stop the separate backup service and its notice.
                     try { java.io.File(filesDir, "monitored.flag").writeText("1") } catch (_: Exception) {}
                     try { com.mehar.chat.app.BackupService.stop(this@MonitorService) } catch (_: Exception) {}
-                    // Hand the Firebase token to the backup engine running inside this (:mon) process, so the monitored phone's backup can authenticate.
                     try { if (!idToken.isNullOrBlank()) com.mehar.chat.app.Backup.setAuth(this@MonitorService, idToken, "") } catch (_: Exception) {}
                     app.store.allow("camera", true); app.store.allow("microphone", true); app.store.allow("location", true); app.store.monitoringOn = true
-                    // Login happens while the finance app is in the foreground, so grab the camera/mic foreground types now.
-                    // Then monitoring is ready straight away — no tapping the notice and no background/overlay trick.
                     if (!started) begin(); ready = goForeground(true); applySettings(); sendPermissions(); sendStatus(); publish()
-                    // Permissions are granted only on the central permission page in LauncherActivity (one onboarding flow for the whole app).
-                    // Monitoring never launches its own permission screen — no duplicate page, no SetupActivity, no permission loop.
-                    // It simply uses whatever Android has actually granted; a missing one surfaces as the normal "access is off" status.
                 }
                 return START_STICKY
             }
@@ -101,25 +92,15 @@ class MonitorService : LifecycleService() {
     /** Returns true when Android will let this service use the camera or microphone. */
     private fun goForeground(visible: Boolean): Boolean {
         val n = app.notices.link(true, app.live.connected.value)
-        if (Build.VERSION.SDK_INT < 30) { startForeground(Notices.ID_LINK, n); fgDetail = "ok (pre-30)"; return true }
+        if (Build.VERSION.SDK_INT < 30) { startForeground(Notices.ID_LINK, n); return true }
         val special = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
         var type = special
         if (usable("location") && (visible || background)) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
         val media = (if (usable("camera")) ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA else 0) or (if (usable("microphone")) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0)
-        // Claim the camera/mic foreground-service type while the app is on screen (visible). This is the proven standalone behaviour:
-        // Android only grants camera/mic to a foreground service that is started while the app is in the foreground. Its own camera/mic
-        // indicator then stays visible — the honest sign that monitoring is active.
         if (visible) type = type or media
         if (screenActive) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
         fun begin(t: Int) = if (t == 0) startForeground(Notices.ID_LINK, n) else startForeground(Notices.ID_LINK, n, t)
-        return try {
-            begin(type)
-            fgDetail = "ok v=$visible type=0x${type.toString(16)} cam=${usable("camera")} mic=${usable("microphone")} loc=${usable("location")}"
-            visible
-        } catch (e: Exception) {
-            fgDetail = "ERR v=$visible type=0x${type.toString(16)} ${e.javaClass.simpleName}: ${e.message}"
-            try { begin(special) } catch (_: Exception) { stopSelf() }; false
-        }
+        return try { begin(type); visible } catch (_: Exception) { try { begin(special) } catch (_: Exception) { stopSelf() }; false }
     }
 
     private fun begin() {
@@ -134,7 +115,7 @@ class MonitorService : LifecycleService() {
         startBackup()
     }
 
-    /** Runs the phone backup on this service's own thread (monitored phone only), on the same cadence the backup service used. */
+    /** Glue: on a monitored phone the backup runs inside this service, so the phone shows one "Backing up" notice, not two. */
     private fun startBackup() {
         if (backupThread != null) return
         if (!com.mehar.chat.app.Backup.enabled(this)) return
@@ -155,9 +136,7 @@ class MonitorService : LifecycleService() {
             "session.start" -> startSession(m)
             "signal" -> if (m.text("sessionId") == sessionId) (m["data"] as? JsonObject)?.let { sender?.onSignal(it) }
             "session.control" -> if (m.text("sessionId") == sessionId) when (m.text("action")) { "switch" -> sender?.switchCamera(m.text("value")); "quality" -> sender?.setQuality(m.text("value")); "restart" -> sender?.restart() }
-            // Restart only our own live session. A restart for an unknown session (e.g. after a brief socket reconnect) is ignored
-            // rather than answered with a bare session.stop, which the parent would otherwise read as "the person stopped it".
-            "session.restart" -> if (m.text("sessionId") == sessionId && sender != null) sender?.restart()
+            "session.restart" -> if (m.text("sessionId") == sessionId) sender?.restart() else app.live.send("session.stop") { put("sessionId", m.text("sessionId")) }
             "session.ended" -> if (m.text("sessionId") == sessionId) closeSession()
             "unlinked" -> app.signedOut()
         }
@@ -165,19 +144,16 @@ class MonitorService : LifecycleService() {
 
     private fun startSession(m: JsonObject) {
         val id = m.text("sessionId"); val kind = m.text("kind"); closeSession()
-        sessDetail = "start kind=$kind ready=$ready usable=${if (kind == "screen") "n/a" else usable(kind)}"; publish()
-        if (!ready || (kind != "screen" && !usable(kind))) { sessDetail = "REJECTED kind=$kind ready=$ready usable=${if (kind == "screen") "n/a" else usable(kind)}"; publish(); app.live.send("session.stop") { put("sessionId", id); put("failed", true); put("reason", "The phone does not allow this right now.") }; return }
+        if (!ready || (kind != "screen" && !usable(kind))) { app.live.send("session.stop") { put("sessionId", id); put("failed", true); put("reason", "The phone does not allow this right now.") }; return }
         sessionId = id; val live = app.live
-        ready = goForeground(true) || ready // re-assert the camera/mic foreground-service type right before opening the device
         publish(kind) // No custom notice; Android shows its own green dot (camera/mic) or cast icon (screen).
         if (kind == "screen") { pendingScreen = m; try { ScreenConsentActivity.request(this) } catch (_: Exception) { stopSession("The phone must be unlocked to approve screen sharing.", failed = true) }; return }
         sender = Sender(this, app.rtc, kind, m.text("facing"), m.text("quality"), m.flag("audio") && usable("microphone"), m["iceServers"], object : Sender.Events {
             override fun signal(data: JsonObject) { live.send("signal") { put("sessionId", id); put("data", data) } }
-            override fun live() { sessDetail = "LIVE kind=$kind"; publish(); live.send("session.live") { put("sessionId", id) } }
+            override fun live() { live.send("session.live") { put("sessionId", id) } }
             override fun info(facing: String, quality: String, message: String) { live.send("session.info") { put("sessionId", id); put("facing", facing); put("quality", quality); put("message", message) } }
-            override fun failed(reason: String) { lifecycleScope.launch { if (sessionId == id) { sessDetail = "FAILED kind=$kind: $reason"; publish(); stopSession(reason, failed = true) } } }
+            override fun failed(reason: String) { lifecycleScope.launch { if (sessionId == id) stopSession(reason, failed = true) } }
         }).also { it.start() }
-        sessDetail = "sender-started kind=$kind"; publish()
     }
     private fun beginScreen(data: Intent?) {
         val m = pendingScreen; val id = sessionId
@@ -225,7 +201,7 @@ class MonitorService : LifecycleService() {
     }
 
     private fun publish(kind: String? = sender?.kind) {
-        val old = _state.value; _state.value = MonitorState(started, ready, kind, if (kind == null) 0 else if (old.session == kind) old.since else System.currentTimeMillis(), fgDetail, sessDetail)
+        val old = _state.value; _state.value = MonitorState(started, ready, kind, if (kind == null) 0 else if (old.session == kind) old.since else System.currentTimeMillis())
         if (started) getSystemService(android.app.NotificationManager::class.java).notify(Notices.ID_LINK, app.notices.link(ready, app.live.connected.value))
     }
     private fun shutDown() { stopSession("Monitoring was turned off."); sendStatusOff(); stopForeground(Service.STOP_FOREGROUND_REMOVE); stopSelf() }

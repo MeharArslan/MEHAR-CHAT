@@ -31,7 +31,7 @@ import java.io.File
 enum class Phase { IDLE, STARTING, LIVE, RECONNECTING }
 data class LiveState(
     val phase: Phase = Phase.IDLE, val since: Long = 0, val videos: List<VideoTrack> = emptyList(), val muted: Boolean = false, val facing: String = "back", val quality: String = "medium",
-    val health: Health = Health(), val recordingSince: Long = 0, val problem: String? = null, val note: String? = null, val dbg: String? = null,
+    val health: Health = Health(), val recordingSince: Long = 0, val problem: String? = null, val note: String? = null,
 )
 
 /** One live session on the parent's phone, for the camera screen or the microphone screen. */
@@ -48,9 +48,7 @@ class LiveViewModel(a: Application) : AndroidViewModel(a) {
     fun start(id: String, name: String, what: String, facing: String = "back") {
         if (_s.value.phase != Phase.IDLE) return; deviceId = id; deviceName = name; kind = what
         _s.update { LiveState(Phase.STARTING, muted = it.muted, facing = facing, quality = it.quality) }
-        val sent = app.live.send("session.start") { put("deviceId", id); put("kind", what); put("facing", facing); put("quality", _s.value.quality) }
-        _s.update { it.copy(dbg = "sent=$sent conn=${app.live.connected.value} kind=$what") }
-        if (!sent) over("Not connected to the server. Check the internet and try again.")
+        if (!app.live.send("session.start") { put("deviceId", id); put("kind", what); put("facing", facing); put("quality", _s.value.quality) }) over("Not connected to the server. Check the internet and try again.")
     }
     fun stop() { sessionId?.let { id -> app.live.send("session.stop") { put("sessionId", id) } }; over(null) }
     fun switchCamera() = control("switch", if (_s.value.facing == "front") "back" else "front")
@@ -61,9 +59,9 @@ class LiveViewModel(a: Application) : AndroidViewModel(a) {
 
     private fun on(m: JsonObject) {
         val t = m.text("t")
-        if (t == "session.error" && m.text("deviceId") == deviceId && _s.value.phase == Phase.STARTING && sessionId == null) { _s.update { it.copy(dbg = "svr error: ${m.text("message")}") }; return over(m.text("message")) }
+        if (t == "session.error" && m.text("deviceId") == deviceId && _s.value.phase == Phase.STARTING && sessionId == null) return over(m.text("message"))
         if (t == "session.starting" && m.text("deviceId") == deviceId && _s.value.phase == Phase.STARTING) {
-            val id = m.text("sessionId"); sessionId = id; _s.update { it.copy(dbg = "starting id=${id.take(6)}") }
+            val id = m.text("sessionId"); sessionId = id
             receiver = Receiver(app.rtc, m["iceServers"], { d -> app.live.send("signal") { put("sessionId", id); put("data", d) } }, { stop(); _s.update { s -> s.copy(problem = it) } }).also { r ->
                 r.mute(_s.value.muted)
                 watch = viewModelScope.launch {
@@ -79,7 +77,7 @@ class LiveViewModel(a: Application) : AndroidViewModel(a) {
         when (t) {
             "signal" -> (m["data"] as? JsonObject)?.let { receiver?.onSignal(it) }
             "session.info" -> _s.update { it.copy(facing = m.text("facing").ifEmpty { it.facing }, quality = m.text("quality").ifEmpty { it.quality }, note = m.text("message").ifEmpty { null }) }
-            "session.ended" -> { _s.update { it.copy(dbg = "ended: ${m.text("reason").ifEmpty { "(empty) by=${m.text("by")}" }}") }; over(m.text("reason").ifEmpty { if (m.text("by") == "device") "The person using the phone stopped it." else null }) }
+            "session.ended" -> over(m.text("reason").ifEmpty { if (m.text("by") == "device") "The person using the phone stopped it." else null })
         }
     }
     private fun connection(up: Boolean) {
@@ -87,7 +85,7 @@ class LiveViewModel(a: Application) : AndroidViewModel(a) {
         if (up) _s.update { it.copy(phase = Phase.LIVE, since = if (it.since == 0L) System.currentTimeMillis() else it.since) }
         else if (_s.value.phase == Phase.LIVE) { _s.update { it.copy(phase = Phase.RECONNECTING) }; lost = viewModelScope.launch { delay(45_000); stop(); _s.update { it.copy(problem = "The connection could not be restored.") } } }
     }
-    private fun over(problem: String?) { finishRecording(); watch?.cancel(); lost?.cancel(); val r = receiver; receiver = null; sessionId = null; _s.update { LiveState(muted = it.muted, quality = it.quality, facing = it.facing, problem = problem, dbg = it.dbg) }; r?.close() }
+    private fun over(problem: String?) { finishRecording(); watch?.cancel(); lost?.cancel(); val r = receiver; receiver = null; sessionId = null; _s.update { LiveState(muted = it.muted, quality = it.quality, facing = it.facing, problem = problem) }; r?.close() }
 
     fun photo(b: Bitmap) { val s = sessionId ?: return; viewModelScope.launch { val name = MediaSaver.name(deviceName, "jpg"); keep(s, "image", 0) { MediaSaver.photo(app, b, name) } } }
     fun toggleRecording() {
