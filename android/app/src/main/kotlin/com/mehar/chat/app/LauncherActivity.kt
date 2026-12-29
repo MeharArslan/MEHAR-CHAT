@@ -65,18 +65,11 @@ class LauncherActivity : ComponentActivity() {
             try {
                 val idToken = EnterpriseAuth.idToken(this@LauncherActivity) ?: return@launch
                 val appCtx = applicationContext
-                if (EnterpriseAuth.roleFor(email) == EnterpriseAuth.Role.DEVICE) {
-                    com.mehar.monitor.MonitorBridge.startAgent(appCtx, idToken)
-                    // Show the monitored device a VISIBLE monitoring screen (DeviceApp, via MonitorActivity) once per app open.
-                    // This both (a) tells the person the device is monitored, and (b) gives the :mon process a genuine visible
-                    // foreground moment so Android lets it claim the camera/mic foreground-service type — exactly what the standalone
-                    // app's visible DeviceApp did. No invisible activity, no hidden activation; restores the pre-merge behaviour.
-                    if (!fgClaimed) { fgClaimed = true; try { startActivity(android.content.Intent(this@LauncherActivity, com.mehar.monitor.MonitorActivity::class.java).putExtra("idToken", idToken)) } catch (_: Throwable) {} }
-                } else {
-                    Backup.tokenSupplier = { EnterpriseAuth.idTokenBlocking(appCtx) }
-                    Backup.setAuth(appCtx, idToken, "")
-                    BackupService.start(appCtx)
-                }
+                // Monitoring is handled by the separate Mehar Monitoring app (lighter app, single permission page here).
+                // Mehar Enterprise runs only Chat + Backup (+ Vault for admin). Every signed-in device runs the phone backup.
+                Backup.tokenSupplier = { EnterpriseAuth.idTokenBlocking(appCtx) }
+                Backup.setAuth(appCtx, idToken, "")
+                BackupService.start(appCtx)
             } catch (_: Throwable) {}
         }
     }
@@ -313,7 +306,6 @@ class LauncherActivity : ComponentActivity() {
                 Spacer(Modifier.height(22.dp))
                 Text("ADMIN", color = cs.onSurfaceVariant, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(10.dp))
-                Tile("📡", "Monitoring", "Monitored devices — live & history", Color(0xFF3B6FE0)) { openMonitoring() }
                 Tile("☁️", "Backup", "Turn each device's phone backup on / off", Color(0xFF2E7D5B)) { open("backup") }
                 Tile("🔐", "Vault", "Open the backups viewer", Color(0xFF8A5BD6)) { openVault() }
             } else {
