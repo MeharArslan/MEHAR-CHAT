@@ -90,6 +90,14 @@ private fun Context.openSettings() = startActivity(Intent(Settings.ACTION_APPLIC
     fun again() { tick++; if (app.store.monitoringOn) MonitorService.start(c, visible = true) }
     LifecycleResumeEffect(Unit) { tick++; on = app.store.monitoringOn; onPauseOrDispose { } }
     LaunchedEffect(state.session, connected, tick) { on = app.store.monitoringOn; attempt { app.net.api.self() }.onSuccess { self = it } }
+    // The central permission page (Mehar Enterprise) already grants camera/mic/location before login. So when this screen opens with
+    // everything already granted, turn monitoring on automatically and go live — no separate "Finish setup" step, no extra tap.
+    LaunchedEffect(Unit) {
+        if (!app.store.monitoringOn && features.all { c.granted(it) }) {
+            features.forEach { app.store.allow(it.key, true) }
+            app.store.monitoringOn = true; on = true; again()
+        }
+    }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { asked ->
         val f = features.firstOrNull { f -> f.permissions.any { it in asked } }
         if (f != null) { if (c.granted(f)) app.store.allow(f.key, true) else if (!ActivityCompat.shouldShowRequestPermissionRationale(c as Activity, f.permissions[0])) help = f }
