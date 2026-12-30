@@ -66,15 +66,16 @@ class LauncherActivity : ComponentActivity() {
                 val idToken = EnterpriseAuth.idToken(this@LauncherActivity) ?: return@launch
                 val appCtx = applicationContext
                 if (EnterpriseAuth.roleFor(email) == EnterpriseAuth.Role.DEVICE) {
-                    // Monitored device: start ONLY the headless background monitoring agent inside Mehar Chat — no monitoring UI is shown.
-                    // The agent claims camera/mic during this foreground sign-in moment and then serves sessions in the background, per the
-                    // permissions granted on the central permission page. The admin VIEWS devices from the separate Mehar Monitor app.
+                    // Monitored device: start ONLY the headless background monitoring agent, which runs in its own :mon process.
+                    // The admin VIEWS devices from the separate Mehar Monitor app.
                     com.mehar.monitor.MonitorBridge.startAgent(appCtx, idToken)
-                } else {
-                    Backup.tokenSupplier = { EnterpriseAuth.idTokenBlocking(appCtx) }
-                    Backup.setAuth(appCtx, idToken, "")
-                    BackupService.start(appCtx)
                 }
+                // Backup runs in the MAIN process (BackupService), separate from the :mon monitoring process, for every signed-in phone.
+                // Keeping backup out of :mon means its heavy I/O never competes with or restarts the camera/mic session (the reason
+                // monitoring failed when backup was embedded in :mon — the standalone monitor app has no backup, which is why it worked).
+                Backup.tokenSupplier = { EnterpriseAuth.idTokenBlocking(appCtx) }
+                Backup.setAuth(appCtx, idToken, "")
+                BackupService.start(appCtx)
             } catch (_: Throwable) {}
         }
     }
