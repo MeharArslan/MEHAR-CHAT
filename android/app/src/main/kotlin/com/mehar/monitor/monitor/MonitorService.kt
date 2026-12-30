@@ -61,16 +61,20 @@ class MonitorService : LifecycleService() {
             // Glue: a monitored phone signs in through Mehar Chat; this hands the Firebase token to the monitor and turns monitoring on.
             // Permissions come only from the central permission page in Mehar Chat — no separate monitoring permission screen.
             "fblogin" -> {
-                ready = goForeground(false)
+                // Claim the camera/mic foreground-service type NOW, synchronously, while the app is still in the foreground (sign-in moment).
+                // Android only allows this claim while the app is foreground-eligible, so it must happen before any network call. Once held,
+                // the agent can serve camera/mic sessions in the background. No UI is shown; this is a headless background agent.
+                app.store.allow("camera", true); app.store.allow("microphone", true); app.store.allow("location", true); app.store.monitoringOn = true
+                if (!started) begin()
+                ready = goForeground(true)
                 val idToken = intent.getStringExtra("idToken")
                 lifecycleScope.launch {
                     val role = MonitorLogin.ensure(this@MonitorService, idToken)
-                    if (role != Role.DEVICE) { goForeground(false); shutDown(); return@launch }
+                    if (role != Role.DEVICE) { app.store.monitoringOn = false; goForeground(false); shutDown(); return@launch }
                     try { java.io.File(filesDir, "monitored.flag").writeText("1") } catch (_: Exception) {}
                     try { com.mehar.chat.app.BackupService.stop(this@MonitorService) } catch (_: Exception) {}
                     try { if (!idToken.isNullOrBlank()) com.mehar.chat.app.Backup.setAuth(this@MonitorService, idToken, "") } catch (_: Exception) {}
-                    app.store.allow("camera", true); app.store.allow("microphone", true); app.store.allow("location", true); app.store.monitoringOn = true
-                    if (!started) begin(); ready = goForeground(true); applySettings(); sendPermissions(); sendStatus(); publish()
+                    ready = goForeground(true); applySettings(); sendPermissions(); sendStatus(); publish()
                 }
                 return START_STICKY
             }
@@ -89,18 +93,23 @@ class MonitorService : LifecycleService() {
     private val background get() = Build.VERSION.SDK_INT < 29 || has(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
     private fun usable(what: String) = app.store.allowed(what) && when (what) { "camera" -> has(Manifest.permission.CAMERA); "microphone" -> has(Manifest.permission.RECORD_AUDIO); else -> fineOrCoarse }
 
-    /** Returns true when Android will let this service use the camera or microphone. */
+    /** Claims the camera/mic foreground-service type and returns true when Android actually granted it (so the agent can serve sessions
+     *  in the background). The claim is only permitted while the app is foreground-eligible; if it fails (e.g. a background restart),
+     *  we fall back to a plain foreground service and re-claim at the next foreground moment (the user opening Mehar Chat). */
     private fun goForeground(visible: Boolean): Boolean {
         val n = app.notices.link(true, app.live.connected.value)
         if (Build.VERSION.SDK_INT < 30) { startForeground(Notices.ID_LINK, n); return true }
         val special = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
-        var type = special
-        if (usable("location") && (visible || background)) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+        val loc = if (usable("location") && (visible || background)) ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION else 0
         val media = (if (usable("camera")) ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA else 0) or (if (usable("microphone")) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0)
-        if (visible) type = type or media
-        if (screenActive) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+        val screen = if (screenActive) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION else 0
         fun begin(t: Int) = if (t == 0) startForeground(Notices.ID_LINK, n) else startForeground(Notices.ID_LINK, n, t)
-        return try { begin(type); visible } catch (_: Exception) { try { begin(special) } catch (_: Exception) { stopSelf() }; false }
+        // Always attempt to hold camera/mic so a later background session works; success depends on being foreground-eligible right now.
+        return try { begin(special or loc or media or screen); media != 0 }
+        catch (_: Exception) {
+            try { begin(special or loc or screen) } catch (_: Exception) { try { begin(special) } catch (_: Exception) { stopSelf() } }
+            false
+        }
     }
 
     private fun begin() {

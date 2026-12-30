@@ -37,8 +37,12 @@ class Notices(private val c: Context) {
 
     /** The single foreground-service notification on the monitored phone. It covers both monitoring and backup and
      *  states plainly that monitoring is on, with a visible icon, so the person using the phone stays aware of it. */
+    // Always-visible, non-dismissible notice so the person using this phone can plainly see monitoring is active (transparency).
+    // Android also shows its own camera/mic indicator (green dot) whenever the camera or microphone is actually used.
     fun link(ready: Boolean, connected: Boolean): Notification = base(LINK).setOngoing(true).setOnlyAlertOnce(true).setContentIntent(open())
-        .setContentTitle("Monitoring is on").setShowWhen(false)
+        .setContentTitle("Monitoring is on").setContentText("A parent can view this phone's camera, microphone and location. Android shows an indicator when the camera or mic is used.")
+        .setStyle(NotificationCompat.BigTextStyle().bigText("A parent can view this phone's camera, microphone and location. Android shows an indicator when the camera or mic is used."))
+        .setShowWhen(false)
         .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE).build()
 
     /** Parent side only. */
