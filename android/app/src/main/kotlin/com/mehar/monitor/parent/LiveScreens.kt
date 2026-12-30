@@ -53,7 +53,7 @@ import kotlinx.coroutines.launch
     FilledTonalIconButton(onClick, Modifier.size(58.dp), enabled = enabled, colors = IconButtonDefaults.filledTonalIconButtonColors(containerColor = if (on) LocalSignals.current.live else MaterialTheme.colorScheme.surfaceContainerHigh, contentColor = if (on) Color.White else MaterialTheme.colorScheme.onSurface)) { Icon(icon, label) }
     Spacer(Modifier.height(5.dp)); Text(label, style = MaterialTheme.typography.labelMedium)
 }
-@Composable private fun Messages(s: LiveState, vm: LiveViewModel, snack: SnackbarHostState) { LaunchedEffect(s.note) { s.note?.let { snack.showSnackbar(it); vm.clearNote() } } }
+@Composable private fun Messages(s: LiveState, vm: LiveViewModel, snack: SnackbarHostState) { LaunchedEffect(s.note) { s.note?.let { snack.showSnackbar(it) } } }
 
 @Composable fun CameraScreen(d: Device, back: () -> Unit) {
     val vm: LiveViewModel = viewModel(); val s by vm.state.collectAsStateWithLifecycle(); val snack = remember { SnackbarHostState() }; var view by remember { mutableStateOf<SurfaceViewRenderer?>(null) }; var pick by remember { mutableStateOf(false) }; val live = s.phase == Phase.LIVE; val c = LocalContext.current
@@ -67,7 +67,7 @@ import kotlinx.coroutines.launch
                         Icon(if (d.can("camera")) Icons.Rounded.Videocam else Icons.Rounded.VideocamOff, null, Modifier.size(46.dp), tint = Color(0xFF9DADC6)); Spacer(Modifier.height(14.dp))
                         Text(s.problem ?: when { !d.can("camera") -> "Camera access is off on ${d.name}. Only the person using it can switch it on."; !d.online -> "${d.name} is offline. Last seen ${ago(d.lastSeen)}."; else -> "${d.name} will show a notification as soon as you start." }, color = Color.White, textAlign = TextAlign.Center)
                     }
-                    !live || s.videos.isEmpty() -> CircularProgressIndicator(color = Color.White)
+                    !live || s.videos.isEmpty() -> Column(Modifier.padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally) { CircularProgressIndicator(color = Color.White); s.note?.let { Spacer(Modifier.height(14.dp)); Text(it, color = Color.White, textAlign = TextAlign.Center) } }
                 }
                 if (s.phase != Phase.IDLE) Row(Modifier.align(Alignment.TopStart).padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) { if (s.since > 0) Badge(containerColor = LocalSignals.current.live, contentColor = Color.White) { Text(" LIVE ${clock(now() - s.since)} ", Modifier.padding(3.dp)) }; if (s.recordingSince > 0) Badge(containerColor = Color.White, contentColor = Color.Black) { Text(" REC ${clock(now() - s.recordingSince)} ", Modifier.padding(3.dp)) } }
             }
@@ -122,7 +122,7 @@ import kotlinx.coroutines.launch
                         Icon(Icons.Rounded.ScreenShare, null, Modifier.size(46.dp), tint = Color(0xFF9DADC6)); Spacer(Modifier.height(14.dp))
                         Text(s.problem ?: when { !d.online -> "${d.name} is offline. Last seen ${ago(d.lastSeen)}."; else -> "${d.name} must tap once to allow screen sharing. Android shows its own cast icon while the screen is shared." }, color = Color.White, textAlign = TextAlign.Center)
                     }
-                    !live || s.videos.isEmpty() -> CircularProgressIndicator(color = Color.White)
+                    !live || s.videos.isEmpty() -> Column(Modifier.padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally) { CircularProgressIndicator(color = Color.White); s.note?.let { Spacer(Modifier.height(14.dp)); Text(it, color = Color.White, textAlign = TextAlign.Center) } }
                 }
                 if (s.phase != Phase.IDLE) Row(Modifier.align(Alignment.TopStart).padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) { if (s.since > 0) Badge(containerColor = LocalSignals.current.live, contentColor = Color.White) { Text(" SCREEN ${clock(now() - s.since)} ", Modifier.padding(3.dp)) }; if (s.recordingSince > 0) Badge(containerColor = Color.White, contentColor = Color.Black) { Text(" REC ${clock(now() - s.recordingSince)} ", Modifier.padding(3.dp)) } }
             }

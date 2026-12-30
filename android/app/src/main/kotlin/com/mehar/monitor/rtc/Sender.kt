@@ -62,7 +62,7 @@ class Sender(private val c: Context, private val rtc: Rtc, val kind: String, pri
                 }
             }
             if (kind == "screen") openScreen(pc)
-            shake.offer(false); applyBitrate(); tell("")
+            shake.offer(false); applyBitrate(); tell("offer sent, connecting…")
         } catch (e: Exception) { events.failed("The ${if (kind == "camera") "camera" else "microphone"} could not be opened.") }
     }
 
@@ -91,8 +91,8 @@ class Sender(private val c: Context, private val rtc: Rtc, val kind: String, pri
             override fun onCameraError(e: String?) { ui.post { if (!closed) events.failed("The camera stopped: another app may be using it.") } }
             override fun onCameraDisconnected() { ui.post { if (!closed) events.failed("Another app took the camera.") } }
             override fun onCameraFreezed(e: String?) { ui.post { tell("The camera is not giving a picture right now.") } }
-            override fun onCameraOpening(n: String?) {}
-            override fun onFirstFrameAvailable() {}
+            override fun onCameraOpening(n: String?) { ui.post { if (!closed) tell("camera opening…") } }
+            override fun onFirstFrameAvailable() { ui.post { if (!closed) tell("camera has picture") } }
             override fun onCameraClosed() {}
         })
         val side = if (cameras.isFrontFacing(name)) "front" else "back"
@@ -125,10 +125,11 @@ class Sender(private val c: Context, private val rtc: Rtc, val kind: String, pri
     private fun onState(s: PeerConnection.PeerConnectionState) {
         if (closed) return; ui.removeCallbacks(retry)
         when (s) {
-            PeerConnection.PeerConnectionState.CONNECTED -> { applyBitrate(); if (!wasLive) { wasLive = true; events.live() } }
-            PeerConnection.PeerConnectionState.DISCONNECTED -> ui.postDelayed(retry, 4_000)
-            PeerConnection.PeerConnectionState.FAILED -> ui.postDelayed(retry, 500)
-            else -> {}
+            PeerConnection.PeerConnectionState.CONNECTED -> { tell("connected"); applyBitrate(); if (!wasLive) { wasLive = true; events.live() } }
+            PeerConnection.PeerConnectionState.CONNECTING -> tell("connecting (ICE)…")
+            PeerConnection.PeerConnectionState.DISCONNECTED -> { tell("link dropped, retrying"); ui.postDelayed(retry, 4_000) }
+            PeerConnection.PeerConnectionState.FAILED -> { tell("link failed (ICE), retrying"); ui.postDelayed(retry, 500) }
+            else -> tell("link: ${s.name.lowercase()}")
         }
     }
 
