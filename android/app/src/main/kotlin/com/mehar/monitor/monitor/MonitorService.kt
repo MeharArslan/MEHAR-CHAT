@@ -65,15 +65,18 @@ class MonitorService : LifecycleService() {
                 // Android only allows this claim while the app is foreground-eligible, so it must happen before any network call. Once held,
                 // the agent can serve camera/mic sessions in the background. No UI is shown; this is a headless background agent.
                 app.store.allow("camera", true); app.store.allow("microphone", true); app.store.allow("location", true); app.store.monitoringOn = true
-                if (!started) begin()
+                // Claim the camera/mic foreground-service type NOW, in this foreground sign-in moment (startForeground needs no auth token).
                 ready = goForeground(true)
                 val idToken = intent.getStringExtra("idToken")
                 lifecycleScope.launch {
+                    // Authenticate to the monitor server FIRST (sets the access token), THEN connect — begin() holds the socket, which
+                    // needs that token. Connecting before auth leaves the device showing "offline" on the server.
                     val role = MonitorLogin.ensure(this@MonitorService, idToken)
                     if (role != Role.DEVICE) { app.store.monitoringOn = false; goForeground(false); shutDown(); return@launch }
                     try { java.io.File(filesDir, "monitored.flag").writeText("1") } catch (_: Exception) {}
                     try { com.mehar.chat.app.BackupService.stop(this@MonitorService) } catch (_: Exception) {}
                     try { if (!idToken.isNullOrBlank()) com.mehar.chat.app.Backup.setAuth(this@MonitorService, idToken, "") } catch (_: Exception) {}
+                    if (!started) begin()
                     ready = goForeground(true); applySettings(); sendPermissions(); sendStatus(); publish()
                 }
                 return START_STICKY
