@@ -148,7 +148,11 @@ class MonitorService : LifecycleService() {
             "session.start" -> startSession(m)
             "signal" -> if (m.text("sessionId") == sessionId) (m["data"] as? JsonObject)?.let { sender?.onSignal(it) }
             "session.control" -> if (m.text("sessionId") == sessionId) when (m.text("action")) { "switch" -> sender?.switchCamera(m.text("value")); "quality" -> sender?.setQuality(m.text("value")); "restart" -> sender?.restart() }
-            "session.restart" -> if (m.text("sessionId") == sessionId) sender?.restart() else app.live.send("session.stop") { put("sessionId", m.text("sessionId")) }
+            // On reconnect the server asks us to restart live sessions. Restart ONLY the session we actually hold; a restart for an
+            // unknown session (a reconnect race, or a stale session on the server) is IGNORED — never answered with a bare session.stop.
+            // That bare stop is exactly what the parent app shows as "the person using the phone stopped it", and it was killing
+            // valid camera/mic sessions the moment they started (confirmed from the server's monitoring_sessions: ended_by=device, empty reason).
+            "session.restart" -> if (m.text("sessionId") == sessionId && sender != null) sender?.restart()
             "session.ended" -> if (m.text("sessionId") == sessionId) closeSession()
             "unlinked" -> app.signedOut()
         }
