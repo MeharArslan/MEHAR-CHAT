@@ -66,6 +66,7 @@ import kotlinx.coroutines.launch
                     s.phase == Phase.IDLE -> Column(Modifier.padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         Icon(if (d.can("camera")) Icons.Rounded.Videocam else Icons.Rounded.VideocamOff, null, Modifier.size(46.dp), tint = Color(0xFF9DADC6)); Spacer(Modifier.height(14.dp))
                         Text(s.problem ?: when { !d.can("camera") -> "Camera access is off on ${d.name}. Only the person using it can switch it on."; !d.online -> "${d.name} is offline. Last seen ${ago(d.lastSeen)}."; else -> "${d.name} will show a notification as soon as you start." }, color = Color.White, textAlign = TextAlign.Center)
+                        s.note?.let { Spacer(Modifier.height(10.dp)); Text("last step: $it", color = Color(0xFF9DADC6), textAlign = TextAlign.Center, style = MaterialTheme.typography.bodySmall) }
                     }
                     !live || s.videos.isEmpty() -> Column(Modifier.padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally) { CircularProgressIndicator(color = Color.White); s.note?.let { Spacer(Modifier.height(14.dp)); Text(it, color = Color.White, textAlign = TextAlign.Center) } }
                 }

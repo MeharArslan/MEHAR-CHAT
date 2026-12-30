@@ -85,7 +85,7 @@ class LiveViewModel(a: Application) : AndroidViewModel(a) {
         if (up) _s.update { it.copy(phase = Phase.LIVE, since = if (it.since == 0L) System.currentTimeMillis() else it.since) }
         else if (_s.value.phase == Phase.LIVE) { _s.update { it.copy(phase = Phase.RECONNECTING) }; lost = viewModelScope.launch { delay(45_000); stop(); _s.update { it.copy(problem = "The connection could not be restored.") } } }
     }
-    private fun over(problem: String?) { finishRecording(); watch?.cancel(); lost?.cancel(); val r = receiver; receiver = null; sessionId = null; _s.update { LiveState(muted = it.muted, quality = it.quality, facing = it.facing, problem = problem) }; r?.close() }
+    private fun over(problem: String?) { finishRecording(); watch?.cancel(); lost?.cancel(); val r = receiver; receiver = null; sessionId = null; _s.update { LiveState(muted = it.muted, quality = it.quality, facing = it.facing, problem = problem, note = it.note) }; r?.close() }
 
     fun photo(b: Bitmap) { val s = sessionId ?: return; viewModelScope.launch { val name = MediaSaver.name(deviceName, "jpg"); keep(s, "image", 0) { MediaSaver.photo(app, b, name) } } }
     fun toggleRecording() {
