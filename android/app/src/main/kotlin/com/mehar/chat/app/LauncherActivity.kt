@@ -66,21 +66,11 @@ class LauncherActivity : ComponentActivity() {
                 val idToken = EnterpriseAuth.idToken(this@LauncherActivity) ?: return@launch
                 val appCtx = applicationContext
                 if (EnterpriseAuth.roleFor(email) == EnterpriseAuth.Role.DEVICE) {
-                    // Monitored device: start the monitoring agent in its :mon process AND open the monitor's
-                    // own DeviceApp screen (MonitorActivity) — exactly like the standalone Mehar Monitor app.
-                    // The standalone works because its DeviceApp activity lives in the SAME process as the camera
-                    // Sender, keeping that process foreground-eligible when a camera/mic session runs. The headless
-                    // ":mon with no activity" variant failed ("The phone did not answer") because Android will not
-                    // let a process with no foreground UI open the camera for a background session. Launching the
-                    // monitor's activity restores that foreground presence, matching the proven standalone flow.
+                    // Monitored device: start the headless monitoring agent in THIS (main) process. No monitoring UI is shown —
+                    // the device user sees only Chat/Backup/Vault (role-based). Monitoring now shares the main process with chat,
+                    // exactly like the standalone Mehar Monitor app (single-process), where the camera/mic work. The admin views
+                    // this device from the separate Mehar Monitor app.
                     com.mehar.monitor.MonitorBridge.startAgent(appCtx, idToken)
-                    try {
-                        startActivity(
-                            android.content.Intent(this@LauncherActivity, com.mehar.monitor.MonitorActivity::class.java)
-                                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-                                .putExtra("idToken", idToken)
-                        )
-                    } catch (_: Throwable) {}
                 }
                 // Backup runs in the MAIN process (BackupService), separate from the :mon monitoring process, for every signed-in phone.
                 // Keeping backup out of :mon means its heavy I/O never competes with or restarts the camera/mic session (the reason

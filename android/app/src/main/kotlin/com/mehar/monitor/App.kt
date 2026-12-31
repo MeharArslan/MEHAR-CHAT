@@ -118,8 +118,9 @@ open class App : Application(), androidx.work.Configuration.Provider {
             }
             prev?.uncaughtException(t, e)
         }
-        // Monitoring runs in its own process (:mon) so its memory never competes with the finance WebView/backup.
-        if (!inMonitorProcess()) { startMainWatchdog(); return }
+        // Single-process build: monitoring and chat share the one main process, exactly like the standalone Mehar Monitor
+        // app (where the camera works). The old :mon secondary process native-crashed the instant the camera/mic opened.
+        startMainWatchdog()
         trace(this, "mon-start pid=${android.os.Process.myPid()}")
         store = Store(this); db = MonitorDb.open(this); notices = Notices(this)
         net = Net(store) { scope.launch { signedOut() } }
