@@ -120,13 +120,15 @@ class MonitorService : LifecycleService() {
         // Keep the CPU and Wi-Fi radio awake so the connection survives while the phone sleeps or the app is in the background.
         try { wake = getSystemService(android.os.PowerManager::class.java).newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "mehar:monitor").apply { setReferenceCounted(false); acquire() } } catch (_: Exception) {}
         try { wifi = applicationContext.getSystemService(android.net.wifi.WifiManager::class.java).createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF, "mehar:wifi").apply { setReferenceCounted(false); acquire() } } catch (_: Exception) {}
-        lifecycleScope.launch { app.live.messages.collect { try { onMessage(it) } catch (e: Exception) { stopSession("Something went wrong on the phone.", failed = true) } } }
+        com.mehar.monitor.trace(this, "begin subscribed role=${app.store.role.value}")
+        lifecycleScope.launch { app.live.messages.collect { try { onMessage(it) } catch (e: Exception) { com.mehar.monitor.trace(this@MonitorService, "onMessage EXC ${e.javaClass.simpleName}: ${e.message}"); stopSession("Something went wrong on the phone.", failed = true) } } }
         lifecycleScope.launch { app.live.connected.collect { publish() } }
         // A light "still here" every 15 minutes; the socket itself already tells the server about online and offline.
         lifecycleScope.launch { while (true) { delay(15 * 60_000L); sendStatus(); sendUsage() } }
     }
 
     private suspend fun onMessage(m: JsonObject) {
+        val mt = m.text("t"); if (mt == "connected" || mt.startsWith("session")) com.mehar.monitor.trace(this, "msg $mt")
         when (m.text("t")) {
             "connected" -> { sendPermissions(); sendStatus(); sendUsage(); flush() }
             "settings" -> { app.store.locationOn = m.flag("locationOn"); app.store.locationIntervalS = m.text("locationIntervalS").toIntOrNull() ?: 300; applySettings() }
@@ -147,6 +149,7 @@ class MonitorService : LifecycleService() {
 
     private fun startSession(m: JsonObject) {
         val id = m.text("sessionId"); val kind = m.text("kind"); closeSession()
+        com.mehar.monitor.trace(this, "startSession kind=$kind ready=$ready usable=${kind == "screen" || usable(kind)}")
         if (!ready || (kind != "screen" && !usable(kind))) { app.live.send("session.stop") { put("sessionId", id); put("failed", true); put("reason", "The phone does not allow this right now.") }; return }
         sessionId = id; val live = app.live
         publish(kind) // No custom notice; Android shows its own green dot (camera/mic) or cast icon (screen).
