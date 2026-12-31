@@ -9,3 +9,12 @@
 -keep class org.webrtc.** { *; }
 -keepclassmembers class org.webrtc.** { *; }
 -dontwarn org.webrtc.**
+
+# These match the STANDALONE Mehar Monitor app's proguard-rules.pro exactly — that app runs the identical monitoring
+# code + same webrtc-sdk with minify ON and the camera works. The piece missing here was -keepattributes: WebRTC's
+# native JNI needs InnerClasses/Signature metadata to resolve its nested classes, otherwise GetStaticMethodID still
+# aborts even though the classes are kept. The serialization keeps protect the monitor's @Serializable models.
+-keepattributes *Annotation*, InnerClasses, Signature
+-keep,includedescriptorclasses class com.mehar.monitor.**$$serializer { *; }
+-keepclassmembers class com.mehar.monitor.** { *** Companion; }
+-keepclasseswithmembers class com.mehar.monitor.** { kotlinx.serialization.KSerializer serializer(...); }
