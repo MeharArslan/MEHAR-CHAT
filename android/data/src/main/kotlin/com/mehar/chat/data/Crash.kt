@@ -34,7 +34,11 @@ class CrashLog(private val c: Context, private val version: String) {
             if (last.timestamp <= prefs.getLong("seen", 0)) return
             prefs.edit().putLong("seen", last.timestamp).apply()
             val kind = when (last.reason) { ApplicationExitInfo.REASON_CRASH_NATIVE -> "NATIVE CRASH"; ApplicationExitInfo.REASON_ANR -> "NOT RESPONDING"; else -> return }
-            file.writeText("$kind signal ${last.status}, importance ${last.importance}, memory ${last.rss / 1024} MB")
+            val head = "$kind signal ${last.status}, importance ${last.importance}, memory ${last.rss / 1024} MB"
+            // For a native crash / ANR, Android keeps a tombstone (full native backtrace) reachable via the trace stream.
+            // It names the exact .so and function that aborted — the only way to pinpoint a SIGABRT without adb/logcat.
+            val tomb = runCatching { last.traceInputStream?.bufferedReader()?.use { it.readText() } }.getOrNull()
+            file.writeText(head + (tomb?.takeIf { it.isNotBlank() }?.let { "\n\n— NATIVE TOMBSTONE —\n" + it.take(14_000) } ?: ""))
         }
     }
 
