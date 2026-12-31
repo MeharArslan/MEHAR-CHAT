@@ -48,6 +48,7 @@
         <!-- ===== Monitoring module (original MEHAR MONITOR source) — runs in its own :mon process. Permissions come from the central page. ===== -->
         <activity android:name="com.mehar.monitor.MonitorActivity" android:process=":mon" android:exported="false"
             android:theme="@style/Theme.Monitor" android:launchMode="singleTask"
+            android:taskAffinity="com.mehar.monitor.montask"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden"
             android:windowSoftInputMode="adjustResize" />
         <activity android:name="com.mehar.monitor.monitor.ScreenConsentActivity" android:process=":mon" android:exported="false"
