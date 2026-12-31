@@ -94,10 +94,16 @@ class LauncherActivity : ComponentActivity() {
 
     /** Shows the last recorded crash (monitor or chat) so it can be screenshotted without adb. */
     private fun readCrash(): String? {
-        val f = listOf("last_crash.txt", "last-crash.txt").map { java.io.File(filesDir, it) }.firstOrNull { it.exists() } ?: return null
-        return runCatching { f.readText() }.getOrNull()
+        val crash = listOf("last_crash.txt", "last-crash.txt").map { java.io.File(filesDir, it) }.firstOrNull { it.exists() }
+            ?.let { runCatching { it.readText() }.getOrNull() }
+        val trace = java.io.File(filesDir, "trace.txt").takeIf { it.exists() }?.let { runCatching { it.readText() }.getOrNull() }
+        val parts = listOfNotNull(
+            crash?.let { "— CRASH —\n$it" },
+            trace?.let { "— LIFECYCLE TRACE (newest last) —\n$it" }
+        )
+        return if (parts.isEmpty()) null else parts.joinToString("\n\n")
     }
-    private fun clearCrash() { listOf("last_crash.txt", "last-crash.txt").forEach { runCatching { java.io.File(filesDir, it).delete() } } }
+    private fun clearCrash() { listOf("last_crash.txt", "last-crash.txt", "trace.txt").forEach { runCatching { java.io.File(filesDir, it).delete() } } }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)

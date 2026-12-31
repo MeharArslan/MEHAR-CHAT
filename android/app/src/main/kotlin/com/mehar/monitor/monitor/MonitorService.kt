@@ -47,9 +47,11 @@ class MonitorService : LifecycleService() {
 
     override fun onCreate() {
         super.onCreate()
+        com.mehar.monitor.trace(this, "svc-create pid=${android.os.Process.myPid()}")
         battery = BatteryWatch(this) { sendStatus() }
         places = LocationWatch(this) { l -> lifecycleScope.launch { app.db.dao().addPlace(PlaceRow(if (l.time > 0) l.time else System.currentTimeMillis(), l.latitude, l.longitude, l.accuracy)); flush() } }
     }
+
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         super.onStartCommand(intent, flags, startId)
@@ -208,9 +210,10 @@ class MonitorService : LifecycleService() {
     private fun shutDown() { stopSession("Monitoring was turned off."); sendStatusOff(); stopForeground(Service.STOP_FOREGROUND_REMOVE); stopSelf() }
     private fun sendStatusOff() { app.live.send("status") { put("service", "off"); put("network", networkName(this@MonitorService)) } }
 
-    override fun onTaskRemoved(rootIntent: Intent?) { if (app.store.monitoringOn) start(this, visible = false); super.onTaskRemoved(rootIntent) }
+    override fun onTaskRemoved(rootIntent: Intent?) { com.mehar.monitor.trace(this, "svc-taskRemoved"); if (app.store.monitoringOn) start(this, visible = false); super.onTaskRemoved(rootIntent) }
 
     override fun onDestroy() {
+        com.mehar.monitor.trace(this, "svc-destroy")
         closeSession(); if (started) { battery.stop(); places.stop() }; started = false; app.live.release("monitor"); _state.value = MonitorState()
         try { wake?.release() } catch (_: Exception) {}; wake = null; try { wifi?.release() } catch (_: Exception) {}; wifi = null
         getSystemService(android.app.NotificationManager::class.java).cancel(Notices.ID_LINK); super.onDestroy()

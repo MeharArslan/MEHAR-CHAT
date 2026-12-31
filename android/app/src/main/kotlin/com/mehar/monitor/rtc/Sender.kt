@@ -47,6 +47,7 @@ class Sender(private val c: Context, private val rtc: Rtc, val kind: String, pri
     })
 
     fun start() {
+        com.mehar.monitor.trace(c, "sender-start kind=$kind pid=${android.os.Process.myPid()}")
         val pc = pc ?: return events.failed("The phone could not start the stream."); shake.pc = pc
         try {
             if (withAudio) {
@@ -63,7 +64,7 @@ class Sender(private val c: Context, private val rtc: Rtc, val kind: String, pri
             }
             if (kind == "screen") openScreen(pc)
             shake.offer(false); applyBitrate(); tell("offer sent, connecting…")
-        } catch (e: Exception) { events.failed("The ${if (kind == "camera") "camera" else "microphone"} could not be opened.") }
+        } catch (e: Exception) { com.mehar.monitor.trace(c, "sender-EXCEPTION ${e.javaClass.simpleName}: ${e.message}"); events.failed("The ${if (kind == "camera") "camera" else "microphone"} could not be opened.") }
     }
 
     private fun openScreen(pc: PeerConnection) {
@@ -91,8 +92,8 @@ class Sender(private val c: Context, private val rtc: Rtc, val kind: String, pri
             override fun onCameraError(e: String?) { ui.post { if (!closed) events.failed("The camera stopped: another app may be using it.") } }
             override fun onCameraDisconnected() { ui.post { if (!closed) events.failed("Another app took the camera.") } }
             override fun onCameraFreezed(e: String?) { ui.post { tell("The camera is not giving a picture right now.") } }
-            override fun onCameraOpening(n: String?) { ui.post { if (!closed) tell("camera opening…") } }
-            override fun onFirstFrameAvailable() { ui.post { if (!closed) tell("camera has picture") } }
+            override fun onCameraOpening(n: String?) { com.mehar.monitor.trace(c, "cam-opening"); ui.post { if (!closed) tell("camera opening…") } }
+            override fun onFirstFrameAvailable() { com.mehar.monitor.trace(c, "cam-frame"); ui.post { if (!closed) tell("camera has picture") } }
             override fun onCameraClosed() {}
         })
         val side = if (cameras.isFrontFacing(name)) "front" else "back"

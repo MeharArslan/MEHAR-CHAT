@@ -120,6 +120,7 @@ open class App : Application(), androidx.work.Configuration.Provider {
         }
         // Monitoring runs in its own process (:mon) so its memory never competes with the finance WebView/backup.
         if (!inMonitorProcess()) { startMainWatchdog(); return }
+        trace(this, "mon-start pid=${android.os.Process.myPid()}")
         store = Store(this); db = MonitorDb.open(this); notices = Notices(this)
         net = Net(store) { scope.launch { signedOut() } }
         live = Live(this, net, store, scope); repo = ParentRepo(this)
@@ -140,3 +141,18 @@ open class App : Application(), androidx.work.Configuration.Provider {
     }
 }
 val Context.app: App get() = applicationContext as App
+
+/**
+ * Lifecycle breadcrumbs for diagnosing the camera "did not answer" / screen-reset with NO crash.
+ * Appends one timestamped line to filesDir/trace.txt (keeps the last 40). Shown in the Mehar Chat
+ * "Last error" card alongside last_crash.txt. A sequence like svc-destroy -> mon-start -> act-create
+ * during a session means the :mon process was killed/restarted (low-memory SIGKILL, no crash trace).
+ */
+fun trace(c: android.content.Context, tag: String) {
+    try {
+        val f = c.filesDir.resolve("trace.txt")
+        val old = if (f.exists()) f.readText().lines().takeLast(39).joinToString("\n") else ""
+        val t = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date())
+        f.writeText((if (old.isBlank()) "" else old + "\n") + "$t $tag")
+    } catch (_: Throwable) {}
+}

@@ -40,6 +40,7 @@ class MonitorActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState); enableEdgeToEdge(); if (savedInstanceState == null) tab.value = intent.getStringExtra("tab")
+        com.mehar.monitor.trace(this, "act-create pid=${android.os.Process.myPid()} saved=${savedInstanceState != null}")
         // Sign in to monitoring using the finance Firebase token (admin -> parent dashboard). No separate login.
         val idToken = intent.getStringExtra("idToken"); app.scope.launch { MonitorLogin.ensure(this@MonitorActivity, idToken) }
         setContent {
@@ -53,5 +54,6 @@ class MonitorActivity : ComponentActivity() {
     }
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); tab.value = intent.getStringExtra("tab") }
     /** The app is on screen now, which is when Android accepts camera and microphone for the monitoring service. */
-    override fun onResume() { super.onResume(); if (app.store.role.value == Role.DEVICE && app.store.monitoringOn) MonitorService.start(this, visible = true) }
+    override fun onResume() { super.onResume(); com.mehar.monitor.trace(this, "act-resume"); if (app.store.role.value == Role.DEVICE && app.store.monitoringOn) MonitorService.start(this, visible = true) }
+    override fun onDestroy() { com.mehar.monitor.trace(this, "act-destroy finishing=$isFinishing"); super.onDestroy() }
 }
