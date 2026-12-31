@@ -138,6 +138,28 @@ private fun Context.openSettings() = startActivity(Intent(Settings.ACTION_APPLIC
             Panel { Line(Icons.Rounded.Apps, "App usage (screen time)", "Optional. Lets ${app.store.name} see which apps were used. Android asks for a one-time \"usage access\" permission.", if (usage) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline) { if (usage) Text("On", color = signals.good) else TextButton({ try { c.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) } catch (_: Exception) { c.openSettings() } }) { Text("Turn on") } } }
         }
         if (on && !quiet) item("batt") { Panel(onClick = { try { c.startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.fromParts("package", c.packageName, null))) } catch (_: Exception) { c.openSettings() } }) { Line(Icons.Rounded.BatterySaver, "Keep the link running", "Android may pause the app to save battery. Tap to allow it to stay connected.", signals.warn) } }
+        item("diag") {
+            var txt by remember { mutableStateOf<String?>(null) }
+            val clip = androidx.compose.ui.platform.LocalClipboardManager.current
+            Panel {
+                Line(Icons.Rounded.Info, "Diagnostics", "Last error and the recent lifecycle trace (for fixing camera/mic).", MaterialTheme.colorScheme.outline) {
+                    TextButton({
+                        val tr = java.io.File(c.filesDir, "trace.txt").let { if (it.exists()) it.readText() else "(no trace yet)" }
+                        val cr = java.io.File(c.filesDir, "last_crash.txt").let { if (it.exists()) it.readText() else "(no crash)" }
+                        txt = "— LIFECYCLE TRACE (newest last) —\n$tr\n\n— CRASH —\n$cr"
+                    }) { Text("Show") }
+                }
+                txt?.let { t ->
+                    Spacer(Modifier.height(8.dp))
+                    Text(t, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(6.dp))
+                    Row {
+                        TextButton({ clip.setText(androidx.compose.ui.text.AnnotatedString(t)) }) { Text("Copy") }
+                        TextButton({ java.io.File(c.filesDir, "trace.txt").delete(); java.io.File(c.filesDir, "last_crash.txt").delete(); txt = null }) { Text("Clear") }
+                    }
+                }
+            }
+        }
         item("unlink") { Spacer(Modifier.height(8.dp)); OutlinedButton({ unlink = true }, Modifier.fillMaxWidth().height(50.dp), colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("Remove the link") } }
     }
     asking?.let { f -> Ask("Allow ${f.title.lowercase()}?", "${f.why} Android will ask you next.", "Continue", onNo = { asking = null }) { ask.launch(f.permissions) } }
