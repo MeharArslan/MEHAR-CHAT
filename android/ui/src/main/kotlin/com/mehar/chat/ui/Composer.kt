@@ -115,7 +115,7 @@ internal fun Composer(rt: ChatRuntime, text: TextFieldValue, setText: (TextField
                         }
                         end(false, false)
                     }
-                }, shape = androidx.compose.foundation.shape.CircleShape, color = if (rec == Rec.HOLD) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary) { Box(contentAlignment = Alignment.Center) { Icon(MIcons.Mic, "Tap or hold to record", tint = MaterialTheme.colorScheme.onPrimary) } }
+                }, shape = androidx.compose.foundation.shape.CircleShape, color = if (rec == Rec.HOLD) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary) { Box(contentAlignment = Alignment.Center) { Icon(MIcons.Mic, "Hold to record", tint = MaterialTheme.colorScheme.onPrimary) } }
             }
         }
         if (emoji && take == null) EmojiPicker(Modifier.fillMaxWidth().height(maxOf(300.dp, KeyboardSize.last)), { searching = it }, { setText(eraseBefore(text)) }) { e ->
