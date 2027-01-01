@@ -2,7 +2,7 @@
 """Drives two separately installed copies of the app on an emulator against the real server, by touching the screen.
 The second copy is the optimised (R8) build. This finds broken builds early; it does not replace the test on two real phones."""
 import base64, os, re, subprocess, sys, time, xml.etree.ElementTree as ET
-A, B, ACT = 'com.mehar.chat.debug', 'com.mehar.chat.perf', 'com.mehar.chat.app.MainActivity'
+A, B, ACT = 'com.meharenterprises.app', 'com.meharenterprises.app.perf', 'com.mehar.chat.app.MainActivity'
 CLI = os.environ['CLI'].split()
 def sh(*a, check=True):
     try: return subprocess.run(a, check=check, capture_output=True, text=True, timeout=240).stdout
