@@ -101,16 +101,21 @@ internal fun Composer(rt: ChatRuntime, text: TextFieldValue, setText: (TextField
                 if (rec == Rec.HOLD) { Icon(Icons.Filled.Lock, null, Modifier.size(18.dp)); Icon(Icons.Filled.KeyboardArrowUp, "Slide up to lock") }
                 Surface(Modifier.size(52.dp).pointerInput(Unit) {
                     awaitEachGesture {
-                        val d = awaitFirstDown(); if (!begin()) return@awaitEachGesture
+                        val d = awaitFirstDown(); val t0 = System.currentTimeMillis(); if (!begin()) return@awaitEachGesture
                         while (true) {
                             val e = awaitPointerEvent(); val p = e.changes.firstOrNull { it.id == d.id } ?: break
                             val x = p.position.x - d.position.x; val y = p.position.y - d.position.y; p.consume(); shift = x / density
                             if (y < -70 * density) { rec = Rec.LOCKED; shift = 0f; return@awaitEachGesture }
-                            if (!p.pressed) { end(shift >= -90, false); return@awaitEachGesture }
+                            if (!p.pressed) {
+                                // WhatsApp style: a quick tap starts hands-free (locked) recording; a hold is push-to-talk (release to send).
+                                val quickTap = System.currentTimeMillis() - t0 < 300 && kotlin.math.abs(shift) < 40
+                                if (quickTap) { rec = Rec.LOCKED; shift = 0f } else end(shift >= -90, false)
+                                return@awaitEachGesture
+                            }
                         }
                         end(false, false)
                     }
-                }, shape = androidx.compose.foundation.shape.CircleShape, color = if (rec == Rec.HOLD) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary) { Box(contentAlignment = Alignment.Center) { Icon(MIcons.Mic, "Hold to record", tint = MaterialTheme.colorScheme.onPrimary) } }
+                }, shape = androidx.compose.foundation.shape.CircleShape, color = if (rec == Rec.HOLD) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary) { Box(contentAlignment = Alignment.Center) { Icon(MIcons.Mic, "Tap or hold to record", tint = MaterialTheme.colorScheme.onPrimary) } }
             }
         }
         if (emoji && take == null) EmojiPicker(Modifier.fillMaxWidth().height(maxOf(300.dp, KeyboardSize.last)), { searching = it }, { setText(eraseBefore(text)) }) { e ->

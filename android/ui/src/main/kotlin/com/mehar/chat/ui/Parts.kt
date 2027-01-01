@@ -15,6 +15,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -56,14 +57,15 @@ fun lastSeenText(ms: Long): String = "last seen " + dayOf(ms).let { d -> if (d =
 fun Ticks(state: MessageState, modifier: Modifier = Modifier) {
     val grey = MaterialTheme.colorScheme.onSurfaceVariant; val blue = LocalChatColors.current.read; val red = MaterialTheme.colorScheme.error
     val label = when (state) { MessageState.FAILED -> "Not sent"; MessageState.PENDING -> "Waiting"; MessageState.SENT -> "Sent"; MessageState.DELIVERED -> "Delivered"; MessageState.READ -> "Read" }
-    Canvas(modifier.size(18.dp, 12.dp).semantics { contentDescription = label }) {
-        val w = 1.6.dp.toPx(); val line = Stroke(w, cap = StrokeCap.Round); val h = size.height
-        fun tick(x: Float, c: Color) = drawPath(Path().apply { moveTo(x, h * .55f); lineTo(x + h * .3f, h * .85f); lineTo(x + h * .85f, h * .15f) }, c, style = line)
+    Canvas(modifier.size(20.dp, 11.dp).semantics { contentDescription = label }) {
+        val w = 1.5.dp.toPx(); val line = Stroke(w, cap = StrokeCap.Round, join = StrokeJoin.Round); val h = size.height
+        // One checkmark shaped like WhatsApp's; the double tick overlays a second one to the right.
+        fun tick(x: Float, c: Color) = drawPath(Path().apply { moveTo(x, h * .52f); lineTo(x + h * .34f, h * .82f); lineTo(x + h * .95f, h * .10f) }, c, style = line)
         when (state) {
-            MessageState.PENDING -> { val c = Offset(size.width * .6f, h / 2); drawCircle(grey, h * .42f, c, style = line); drawLine(grey, c, c.copy(y = h * .28f), w); drawLine(grey, c, c.copy(x = c.x + h * .2f), w) }
-            MessageState.FAILED -> { val x = size.width * .6f; drawLine(red, Offset(x, h * .1f), Offset(x, h * .6f), w * 1.4f, StrokeCap.Round); drawCircle(red, w * .8f, Offset(x, h * .9f)) }
-            MessageState.SENT -> tick(size.width * .3f, grey)
-            MessageState.DELIVERED, MessageState.READ -> { val c = if (state == MessageState.READ) blue else grey; tick(w, c); tick(w + h * .42f, c) }
+            MessageState.PENDING -> { val c = Offset(size.width * .5f, h / 2); drawCircle(grey, h * .44f, c, style = line); drawLine(grey, c, c.copy(y = h * .26f), w); drawLine(grey, c, c.copy(x = c.x + h * .22f), w) }
+            MessageState.FAILED -> { val x = size.width * .5f; drawLine(red, Offset(x, h * .08f), Offset(x, h * .6f), w * 1.4f, StrokeCap.Round); drawCircle(red, w * .85f, Offset(x, h * .9f)) }
+            MessageState.SENT -> tick(h * .55f, grey)
+            MessageState.DELIVERED, MessageState.READ -> { val c = if (state == MessageState.READ) blue else grey; tick(0f, c); tick(h * .62f, c) }
         }
     }
 }

@@ -291,14 +291,14 @@ internal fun Wave(levels: List<Int>, part: Float, modifier: Modifier, dot: Color
 @Composable
 internal fun LiveWave(levels: List<Int>, modifier: Modifier, color: Color) {
     Canvas(modifier) {
-        val barW = 3.dp.toPx(); val step = barW + 2.dp.toPx()
+        val barW = 2.5.dp.toPx(); val step = barW + 2.dp.toPx()
         val n = (size.width / step).toInt().coerceAtLeast(1)
         val shown = levels.takeLast(n); if (shown.isEmpty()) return@Canvas
         val top = maxOf(6, shown.max())
         val base = n - shown.size
         shown.forEachIndexed { k, v ->
-            val h = maxOf(barW, size.height * (.12f + .88f * v / top))
-            drawRoundRect(color, Offset((base + k) * step, (size.height - h) / 2), Size(barW, h), CornerRadius(barW / 2))
+            val h = maxOf(barW, size.height * (.14f + .86f * v / top))
+            drawRoundRect(color, Offset((base + k) * step, (size.height - h) / 2), Size(barW, h), CornerRadius(barW))
         }
     }
 }

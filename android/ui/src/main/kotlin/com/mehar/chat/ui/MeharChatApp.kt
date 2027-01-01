@@ -103,7 +103,13 @@ private fun Home(rt: ChatRuntime, openPage: String?, theme: ThemeChoice, setThem
         Box(Modifier.padding(pad).fillMaxSize()) {
             if (tab == 1) SettingsTab(rt, theme, setTheme) { page = it }
             else {
-                val all = chats; val q = query.orEmpty(); val shown = all.orEmpty().filter { if (q.isNotBlank()) it.name.contains(q, true) else archived || query != null || !onlyUnread || it.unread > 0 || it.markedUnread }
+                val all = chats; val q = query.orEmpty()
+                // WhatsApp-style: the list shows only real conversations (a message exists, or a draft / pinned / unread).
+                // Empty contact stubs created by opening a chat without sending anything stay out until the first message.
+                val shown = all.orEmpty().filter { c ->
+                    val real = c.lastMessageId != null || c.draft.isNotEmpty() || c.pinnedAt != null || c.markedUnread || c.unread > 0
+                    real && (if (q.isNotBlank()) c.name.contains(q, true) else archived || query != null || !onlyUnread || c.unread > 0 || c.markedUnread)
+                }
                 LazyColumn(Modifier.fillMaxSize()) {
                     if (!archived && query == null) item("search") {
                         Column(Modifier.padding(horizontal = 12.dp)) {
