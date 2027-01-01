@@ -645,11 +645,11 @@ private fun SearchBox(value: String, hint: String, onChange: (String) -> Unit) {
 private suspend fun openExternally(ctx: android.content.Context, token: String, key: ByteArray, f: VaultApi.VFile) {
     try {
         val bytes = VaultApi.open(token, key, f.id)
-        val dir = File(ctx.cacheDir, "vault").apply { mkdirs() }
+        val dir = File(ctx.cacheDir, "open").apply { mkdirs() }   // exposed by the :data FileProvider
         val safe = f.name.ifEmpty { "file-${f.id}" }.replace(Regex("[^A-Za-z0-9._-]"), "_")
         val out = File(dir, "${f.id}_$safe")
         withContext(Dispatchers.IO) { out.writeBytes(bytes) }
-        val uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", out)
+        val uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".files", out)
         val i = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, f.mime.ifEmpty { "*/*" }); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
