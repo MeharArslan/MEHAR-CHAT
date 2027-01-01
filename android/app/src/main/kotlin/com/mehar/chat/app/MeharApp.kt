@@ -26,12 +26,61 @@ import com.mehar.chat.ui.MeharChatApp
 import com.mehar.chat.ui.MeharTheme
 import com.mehar.chat.ui.ThemeChoice
 
-class MeharApp : com.mehar.monitor.App() {
+class MeharApp : Application() {
     override fun onCreate() {
         super.onCreate()
-        // Single-process build: chat and the monitoring agent share this one process (like the standalone, where the camera works).
+        installResilience()
         val push = if (BuildConfig.FCM_PROJECT.isEmpty()) null else PushConfig(BuildConfig.FCM_PROJECT, BuildConfig.FCM_APP, BuildConfig.FCM_KEY, BuildConfig.FCM_SENDER)
         ChatRuntime.start(this, ChatConfig(BuildConfig.SERVER_URL, OlmE2ee(), push, BuildConfig.VERSION_NAME))
+    }
+
+    /** Generic crash/ANR/OOM resilience (no monitoring dependency). Disables the finalizer-timeout watchdog,
+     *  records uncaught crashes to a file, and silently restarts the app on a UI hang or memory spike. */
+    private fun installResilience() {
+        try {
+            val cls = Class.forName("java.lang.Daemons\$FinalizerWatchdogDaemon")
+            val inst = cls.getDeclaredField("INSTANCE").apply { isAccessible = true }.get(null)
+            cls.superclass.getDeclaredMethod("stop").apply { isAccessible = true }.invoke(inst)
+        } catch (_: Throwable) {}
+        val prev = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { t, e ->
+            try {
+                val sw = java.io.StringWriter(); e.printStackTrace(java.io.PrintWriter(sw))
+                filesDir.resolve("last_crash.txt").writeText("${java.util.Date()}\n\n$sw")
+            } catch (_: Throwable) {}
+            val oom = try { generateSequence(e as Throwable?) { it.cause }.any { it is OutOfMemoryError } } catch (_: Throwable) { false }
+            if (oom) { restartApp(); try { android.os.Process.killProcess(android.os.Process.myPid()) } catch (_: Throwable) {}; kotlin.system.exitProcess(10) }
+            prev?.uncaughtException(t, e)
+        }
+        startMainWatchdog()
+    }
+
+    @Volatile private var mainTick = 0L
+    private fun startMainWatchdog() {
+        val main = android.os.Handler(android.os.Looper.getMainLooper())
+        Thread {
+            try { Thread.sleep(20_000) } catch (_: InterruptedException) { return@Thread }
+            while (true) {
+                try {
+                    val before = mainTick; main.post { mainTick++ }; Thread.sleep(7000)
+                    val rt = Runtime.getRuntime(); val used = rt.totalMemory() - rt.freeMemory()
+                    if (mainTick == before || used > rt.maxMemory() / 100 * 88) {
+                        try { filesDir.resolve("last_crash.txt").writeText("${java.util.Date()}\nAUTO-RECOVER: app was restarted") } catch (_: Throwable) {}
+                        restartApp(); android.os.Process.killProcess(android.os.Process.myPid()); kotlin.system.exitProcess(10)
+                    }
+                } catch (_: InterruptedException) { return@Thread } catch (_: Throwable) {}
+                try { Thread.sleep(3000) } catch (_: InterruptedException) { return@Thread }
+            }
+        }.apply { isDaemon = true; name = "mehar-watchdog" }.start()
+    }
+
+    private fun restartApp() {
+        try {
+            val intent = packageManager.getLaunchIntentForPackage(packageName) ?: return
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+            val pi = android.app.PendingIntent.getActivity(this, 0, intent, android.app.PendingIntent.FLAG_ONE_SHOT or android.app.PendingIntent.FLAG_IMMUTABLE)
+            (getSystemService(ALARM_SERVICE) as android.app.AlarmManager).set(android.app.AlarmManager.RTC, System.currentTimeMillis() + 600, pi)
+        } catch (_: Throwable) {}
     }
 }
 

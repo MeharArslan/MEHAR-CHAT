@@ -51,49 +51,23 @@ import kotlinx.coroutines.launch
  */
 class LauncherActivity : ComponentActivity() {
     private var recheck by mutableStateOf(0)
-    private var fgClaimed = false  // monitored device claims the camera/mic foreground type once per app open (restores the standalone's foreground claim)
     override fun onResume() { super.onResume(); recheck++; EnterpriseAuth.currentEmail(this)?.let { afterSignIn(it) } }
 
     /**
-     * Mehar Finance rule: once signed in, this account's phone starts working.
-     *  - A non-admin phone becomes a monitored device (agent runs in :mon) — so it goes ONLINE from the Enterprise app.
-     *  - The admin's own phone runs its backup (the monitored phones back up inside the monitor service instead).
-     * Safe to call repeatedly (onResume): the services are idempotent.
+     * Once signed in, start this account's phone backup (every signed-in phone). Safe to call repeatedly (onResume):
+     * the backup service is idempotent. Monitoring has been removed from Mehar Enterprise.
      */
     private fun afterSignIn(email: String?) {
         kotlinx.coroutines.MainScope().launch {
             try {
                 val idToken = EnterpriseAuth.idToken(this@LauncherActivity) ?: return@launch
                 val appCtx = applicationContext
-                if (EnterpriseAuth.roleFor(email) == EnterpriseAuth.Role.DEVICE) {
-                    // Monitored device: start the headless monitoring agent in THIS (main) process. No monitoring UI is shown —
-                    // the device user sees only Chat/Backup/Vault (role-based). Monitoring now shares the main process with chat,
-                    // exactly like the standalone Mehar Monitor app (single-process), where the camera/mic work. The admin views
-                    // this device from the separate Mehar Monitor app.
-                    com.mehar.monitor.MonitorBridge.startAgent(appCtx, idToken)
-                }
-                // Backup runs in the MAIN process (BackupService), separate from the :mon monitoring process, for every signed-in phone.
-                // Keeping backup out of :mon means its heavy I/O never competes with or restarts the camera/mic session (the reason
-                // monitoring failed when backup was embedded in :mon — the standalone monitor app has no backup, which is why it worked).
                 Backup.tokenSupplier = { EnterpriseAuth.idTokenBlocking(appCtx) }
                 Backup.setAuth(appCtx, idToken, "")
                 BackupService.start(appCtx)
             } catch (_: Throwable) {}
         }
     }
-
-    /** Shows the last recorded crash (monitor or chat) so it can be screenshotted without adb. */
-    private fun readCrash(): String? {
-        val crash = listOf("last_crash.txt", "last-crash.txt").map { java.io.File(filesDir, it) }.firstOrNull { it.exists() }
-            ?.let { runCatching { it.readText() }.getOrNull() }
-        val trace = java.io.File(filesDir, "trace.txt").takeIf { it.exists() }?.let { runCatching { it.readText() }.getOrNull() }
-        val parts = listOfNotNull(
-            crash?.let { "— CRASH —\n$it" },
-            trace?.let { "— LIFECYCLE TRACE (newest last) —\n$it" }
-        )
-        return if (parts.isEmpty()) null else parts.joinToString("\n\n")
-    }
-    private fun clearCrash() { listOf("last_crash.txt", "last-crash.txt", "trace.txt").forEach { runCatching { java.io.File(filesDir, it).delete() } } }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -107,7 +81,6 @@ class LauncherActivity : ComponentActivity() {
                     when (screen) {
                         "perms" -> PermissionGate { screen = "login" }
                         "login" -> LoginScreen(onSignedIn = { email = it; screen = "menu"; afterSignIn(it) })
-                        "monitoring" -> MonitoringScreen { screen = "menu" }
                         "backup" -> BackupScreen { screen = "menu" }
                         else -> MenuScreen(email, open = { screen = it }) { EnterpriseAuth.signOut(this); email = null; screen = "login" }
                     }
@@ -120,13 +93,6 @@ class LauncherActivity : ComponentActivity() {
     private fun openVault() = try {
         startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(EnterpriseApi.VAULT_URL)))
     } catch (_: Exception) {}
-    /** Admin: open the full monitoring dashboard (ported com.mehar.monitor, runs in :mon), signed in with the enterprise token. */
-    private fun openMonitoring() {
-        kotlinx.coroutines.MainScope().launch {
-            val t = EnterpriseAuth.idToken(this@LauncherActivity)
-            startActivity(Intent(this@LauncherActivity, com.mehar.monitor.MonitorActivity::class.java).putExtra("idToken", t))
-        }
-    }
 
     // ---- permissions (a-to-z, same set as Mehar Finance) ----------------------------------------
 
@@ -292,9 +258,6 @@ class LauncherActivity : ComponentActivity() {
         val isAdmin = EnterpriseAuth.roleFor(email) == EnterpriseAuth.Role.ADMIN
         val cs = MaterialTheme.colorScheme
         var confirmOut by remember { mutableStateOf(false) }
-        var crashText by remember { mutableStateOf(readCrash()) }
-        var showCrash by remember { mutableStateOf(false) }
-        val clip = androidx.compose.ui.platform.LocalClipboardManager.current
         Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(horizontal = 22.dp)) {
             Spacer(Modifier.height(22.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -308,12 +271,6 @@ class LauncherActivity : ComponentActivity() {
             }
             Spacer(Modifier.height(24.dp))
 
-            crashText?.let {
-                ElevatedCard(onClick = { showCrash = true }, modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp), shape = RoundedCornerShape(14.dp),
-                    colors = CardDefaults.elevatedCardColors(containerColor = cs.errorContainer)) {
-                    Text("⚠ Last error — tap to view", Modifier.padding(14.dp), color = cs.onErrorContainer, fontWeight = FontWeight.SemiBold)
-                }
-            }
             Tile("💬", "Chat", "Your messages — mobile number & PIN", cs.primary) { openChat() }
 
             if (isAdmin) {
@@ -337,15 +294,6 @@ class LauncherActivity : ComponentActivity() {
             dismissButton = { TextButton({ confirmOut = false }) { Text("Cancel") } },
             title = { Text("Sign out?") },
             text = { Text("Sign out of Mehar Enterprise?") })
-        if (showCrash) AlertDialog(
-            onDismissRequest = { showCrash = false },
-            confirmButton = { Row {
-                TextButton({ crashText?.let { clip.setText(androidx.compose.ui.text.AnnotatedString(it)) } }) { Text("Copy") }
-                TextButton({ clearCrash(); crashText = null; showCrash = false }) { Text("Clear") }
-            } },
-            dismissButton = { TextButton({ showCrash = false }) { Text("Close") } },
-            title = { Text("Last error") },
-            text = { Text((crashText ?: "").take(3500), style = MaterialTheme.typography.bodySmall) })
     }
 
     @Composable
@@ -419,142 +367,6 @@ class LauncherActivity : ComponentActivity() {
                     }
                 }
             }
-        }
-    }
-
-    // ---- Monitoring module ----------------------------------------------------------------------
-
-    @Composable
-    private fun MonitoringScreen(onBack: () -> Unit) {
-        BackHandler(onBack = onBack)
-        val ctx = LocalContext.current
-        val scope = rememberCoroutineScope()
-        val cs = MaterialTheme.colorScheme
-        var loading by remember { mutableStateOf(true) }
-        var error by remember { mutableStateOf<String?>(null) }
-        var devices by remember { mutableStateOf<List<EnterpriseApi.Device>>(emptyList()) }
-        var activity by remember { mutableStateOf<List<EnterpriseApi.Activity>>(emptyList()) }
-        var dialog by remember { mutableStateOf<String?>(null) }
-
-        suspend fun load() {
-            error = null
-            try {
-                val tok = EnterpriseAuth.idToken(ctx) ?: run { error = "Please sign in again."; loading = false; return }
-                val access = EnterpriseApi.monitorAccess(tok)
-                if (access.isBlank()) { error = "Monitoring server did not return a session."; loading = false; return }
-                devices = EnterpriseApi.monitorDevices(access)
-                activity = runCatching { EnterpriseApi.monitorActivity(access) }.getOrDefault(emptyList())
-            } catch (e: EnterpriseApi.ApiError) { error = e.friendly() }
-            catch (e: Exception) { error = e.message ?: "Could not connect." }
-            loading = false
-        }
-        LaunchedEffect(Unit) { while (true) { load(); kotlinx.coroutines.delay(15000) } }
-
-        val online = devices.count { it.online }
-        val lowest = devices.mapNotNull { it.battery }.minOrNull()
-        val sharing = devices.count { it.locationOn }
-
-        Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
-            Spacer(Modifier.height(18.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Monitoring", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                    Text("Live status & history", color = cs.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-                }
-                StatusChip(online > 0 || devices.isNotEmpty())
-            }
-            Spacer(Modifier.height(18.dp))
-
-            if (loading && devices.isEmpty()) { LoadingRow() }
-            else if (error != null && devices.isEmpty()) { ErrorRow(error!!) { scope.launch { loading = true; load() } } }
-            else {
-                // stat cards 2x2
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    StatCard(Modifier.weight(1f), "📱", "${devices.size}", "Linked phones", Color(0xFF3B6FE0))
-                    StatCard(Modifier.weight(1f), "📶", "$online online", "${devices.size - online} offline", Color(0xFF2E7D5B))
-                }
-                Spacer(Modifier.height(12.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    StatCard(Modifier.weight(1f), "🔋", lowest?.let { "$it%" } ?: "—", "Lowest battery", Color(0xFFE0A13B))
-                    StatCard(Modifier.weight(1f), "📍", "$sharing", "Sharing location", Color(0xFF8A5BD6))
-                }
-
-                Spacer(Modifier.height(24.dp))
-                Text("Phones", fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.height(8.dp))
-                if (devices.isEmpty()) EmptyRow("No devices enrolled yet. A phone joins when it signs in with its own Google account.")
-                else devices.forEach { d ->
-                    ElevatedCard(Modifier.fillMaxWidth().padding(vertical = 6.dp), shape = RoundedCornerShape(18.dp)) {
-                        Column(Modifier.padding(16.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Box(Modifier.size(42.dp).clip(RoundedCornerShape(12.dp)).background(cs.surfaceVariant), Alignment.Center) { Text("📱", fontSize = 20.sp) }
-                                Spacer(Modifier.width(12.dp))
-                                Column(Modifier.weight(1f)) {
-                                    Text(d.name.ifEmpty { d.email }, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text(listOf(d.model, d.android).filter { it.isNotBlank() }.joinToString(" · ").ifEmpty { d.email },
-                                        color = cs.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                                OnlineBadge(d.online)
-                            }
-                            Spacer(Modifier.height(12.dp))
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                CtrlBtn(Modifier.weight(1f), "📹") { dialog = "Live camera needs the device agent on ${d.name}. That's the next step." }
-                                CtrlBtn(Modifier.weight(1f), "🎤") { dialog = "Live mic needs the device agent on ${d.name}. That's the next step." }
-                                CtrlBtn(Modifier.weight(1f), "📍") {
-                                    if (d.lat != null && d.lng != null) { runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("geo:${d.lat},${d.lng}?q=${d.lat},${d.lng}(${d.name})"))) } }
-                                    else dialog = "No location yet for ${d.name}."
-                                }
-                                CtrlBtn(Modifier.weight(1f), "🔋") { dialog = "${d.name}: battery ${d.battery?.let { "$it%" } ?: "unknown"}${if (d.charging) " (charging)" else ""}." }
-                            }
-                        }
-                    }
-                }
-
-                Spacer(Modifier.height(22.dp))
-                Text("Recent activity", fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.height(8.dp))
-                if (activity.isEmpty()) EmptyRow("No activity yet.")
-                else activity.take(30).forEach { a ->
-                    Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
-                        Text("${a.device} · ${a.type}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                        if (a.detail.isNotBlank()) Text(a.detail, color = cs.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-                        Text(a.at.replace("T", " ").take(16), color = cs.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
-                        HorizontalDivider(Modifier.padding(top = 8.dp))
-                    }
-                }
-            }
-            Spacer(Modifier.height(28.dp))
-        }
-        dialog?.let { msg -> AlertDialog(onDismissRequest = { dialog = null }, confirmButton = { TextButton({ dialog = null }) { Text("OK") } }, text = { Text(msg) }) }
-    }
-
-    @Composable private fun StatusChip(ok: Boolean) {
-        Surface(color = (if (ok) Color(0xFF2E7D5B) else Color(0xFF9AA0AA)).copy(alpha = 0.18f), shape = RoundedCornerShape(50)) {
-            Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(8.dp).clip(CircleShape).background(if (ok) Color(0xFF2E7D5B) else Color(0xFF9AA0AA)))
-                Spacer(Modifier.width(6.dp)); Text("Server", style = MaterialTheme.typography.labelMedium)
-            }
-        }
-    }
-    @Composable private fun StatCard(mod: Modifier, icon: String, big: String, label: String, accent: Color) {
-        ElevatedCard(mod, shape = RoundedCornerShape(18.dp)) {
-            Column(Modifier.padding(16.dp)) {
-                Box(Modifier.size(38.dp).clip(RoundedCornerShape(10.dp)).background(accent.copy(alpha = 0.16f)), Alignment.Center) { Text(icon, fontSize = 18.sp) }
-                Spacer(Modifier.height(10.dp))
-                Text(big, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-        }
-    }
-    @Composable private fun OnlineBadge(online: Boolean) {
-        Surface(color = (if (online) Color(0xFF2E7D5B) else Color(0xFF9AA0AA)).copy(alpha = 0.18f), shape = RoundedCornerShape(50)) {
-            Text(if (online) "Online" else "Offline", Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                color = if (online) Color(0xFF2E7D5B) else MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
-        }
-    }
-    @Composable private fun CtrlBtn(mod: Modifier, icon: String, onClick: () -> Unit) {
-        Surface(onClick = onClick, modifier = mod.height(46.dp), color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(12.dp)) {
-            Box(Modifier.fillMaxSize(), Alignment.Center) { Text(icon, fontSize = 20.sp) }
         }
     }
 

@@ -79,6 +79,4 @@ dependencies {
     implementation("androidx.navigation:navigation-compose:2.8.5")
     implementation("com.squareup.retrofit2:retrofit:2.11.0")
     implementation("com.squareup.retrofit2:converter-kotlinx-serialization:2.11.0")
-    implementation("io.github.webrtc-sdk:android:150.7871.10")
-    implementation("org.osmdroid:osmdroid-android:6.1.20")
 }
