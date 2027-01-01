@@ -154,7 +154,13 @@ fun ChatItem(c: Chat, rt: ChatRuntime?, typing: String? = null, open: (String) -
                 if (typing != null) Text(typing, color = MaterialTheme.colorScheme.primary)
                 else {
                     if (c.draft.isNotEmpty()) Text("Draft: ", color = MaterialTheme.colorScheme.error) else c.lastState?.let { Ticks(it); Spacer(Modifier.width(4.dp)) }
-                    Text(c.draft.ifEmpty { c.lastText }, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    val lt = c.draft.ifEmpty { c.lastText }
+                    // WhatsApp-style: show a proper mic glyph for a voice note instead of the raw emoji.
+                    if (c.draft.isEmpty() && lt.startsWith("🎤 ")) {
+                        Icon(MIcons.Mic, null, Modifier.size(15.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(Modifier.width(3.dp))
+                        Text(lt.removePrefix("🎤 "), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    } else Text(lt, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         },

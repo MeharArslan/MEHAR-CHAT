@@ -137,17 +137,18 @@ fun ChatScreen(rt: ChatRuntime, chatId: String, me: String, back: () -> Unit) {
             if (marked.isNotEmpty()) TopAppBar({ Text("${marked.size}") }, colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surfaceContainer), navigationIcon = { IconButton({ marked = emptyList() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Cancel selection") } }, actions = {
                 val m = marked.singleOrNull(); val list = marked.sortedBy { it.sortKey }; var more by remember { mutableStateOf(false) }
                 fun end() { marked = emptyList() }
-                if (m != null && !m.deleted && m.seq != null) IconButton({ end(); editing = null; reply = m }) { Icon(MIcons.Reply, "Reply") }
-                IconButton({ delete = marked }) { Icon(Icons.Filled.Delete, "Delete") }
-                if (marked.none { it.deleted || it.unreadable || it.files.any { f -> f.local } }) IconButton({ forward = list.map { it.id } }) { Icon(MIcons.Forward, "Forward") }
                 val copy = marked.any { it.text.isNotEmpty() }; val info = m != null && m.mine && !m.deleted && m.seq != null
                 val edit = info && m!!.files.isEmpty() && m.place == null && System.currentTimeMillis() - m.at < 15 * 60_000; val again = m != null && m.mine && m.state == MessageState.FAILED
-                if (copy || info || again) IconButton({ more = true }) { Icon(Icons.Filled.MoreVert, "More") }
+                if (m != null && !m.deleted && m.seq != null) IconButton({ end(); editing = null; reply = m }) { Icon(MIcons.Reply, "Reply") }
+                // WhatsApp-style: Edit is a direct pencil in the selection bar (not hidden in the 3-dot).
+                if (edit) IconButton({ end(); reply = null; editing = m; text = TextFieldValue(m!!.text, TextRange(m.text.length)) }) { Icon(MIcons.Edit, "Edit") }
+                if (copy) IconButton({ clip.setText(AnnotatedString(list.mapNotNull { it.text.ifEmpty { null } }.joinToString("\n"))); end(); say("Copied") }) { Icon(MIcons.Copy, "Copy") }
+                IconButton({ delete = marked }) { Icon(Icons.Filled.Delete, "Delete") }
+                if (marked.none { it.deleted || it.unreadable || it.files.any { f -> f.local } }) IconButton({ forward = list.map { it.id } }) { Icon(MIcons.Forward, "Forward") }
+                if (info || again) IconButton({ more = true }) { Icon(Icons.Filled.MoreVert, "More") }
                 DropdownMenu(more, { more = false }) {
                     if (again) DropdownMenuItem({ Text("Send again") }, { more = false; end(); act { rt.retry(m!!.id) } })
                     if (info) DropdownMenuItem({ Text("Info") }, { more = false; end(); about = m })
-                    if (copy) DropdownMenuItem({ Text("Copy") }, { more = false; clip.setText(AnnotatedString(list.mapNotNull { it.text.ifEmpty { null } }.joinToString("\n"))); end(); say("Copied") })
-                    if (edit) DropdownMenuItem({ Text("Edit") }, { more = false; end(); reply = null; editing = m; text = TextFieldValue(m!!.text, TextRange(m.text.length)) })
                 }
             }) else TopAppBar(
                 navigationIcon = { IconButton(back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },

@@ -280,8 +280,15 @@ private fun Sound(rt: ChatRuntime, m: Message, f: FileRef, act: BubbleActions, l
 internal fun Wave(levels: List<Int>, part: Float, modifier: Modifier, dot: Color = LocalChatColors.current.read, seek: ((Float) -> Unit)? = null) {
     val done = MaterialTheme.colorScheme.onSurface.copy(alpha = .85f); val rest = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .45f); val go by rememberUpdatedState(seek)
     Canvas(if (seek == null) modifier else modifier.pointerInput(Unit) { detectTapGestures { go?.invoke(it.x / size.width) } }.pointerInput(Unit) { detectHorizontalDragGestures { c, _ -> c.consume(); go?.invoke((c.position.x / size.width).coerceIn(0f, 1f)) } }) {
-        val l = levels.ifEmpty { List(44) { 3 + it * 7 % 5 } }; val top = maxOf(6, l.max()); val pad = 6.dp.toPx(); val step = (size.width - 2 * pad) / l.size; val w = minOf(step * .55f, 3.dp.toPx())
-        l.forEachIndexed { i, v -> val h = maxOf(w, size.height * (.12f + .88f * v / top)); drawRoundRect(if ((i + .5f) / l.size <= part) done else rest, Offset(pad + i * step + (step - w) / 2, (size.height - h) / 2), Size(w, h), CornerRadius(w / 2)) }
+        val src = levels.ifEmpty { List(44) { 3 + it * 7 % 5 } }; val top = maxOf(6, src.max())
+        // WhatsApp-style: many thin bars filling the width, resampled from the recorded loudness samples.
+        val pad = 6.dp.toPx(); val w = 2.5.dp.toPx(); val step = w + 1.5.dp.toPx()
+        val n = (((size.width - 2 * pad) / step).toInt()).coerceIn(8, 80)
+        for (i in 0 until n) {
+            val v = src[(i * src.size / n).coerceIn(0, src.size - 1)]
+            val h = maxOf(w, size.height * (.12f + .88f * v / top))
+            drawRoundRect(if ((i + .5f) / n <= part) done else rest, Offset(pad + i * step, (size.height - h) / 2), Size(w, h), CornerRadius(w / 2))
+        }
         if (part > 0f || seek != null || levels.isNotEmpty()) drawCircle(dot, 6.dp.toPx(), Offset(pad + (size.width - 2 * pad) * part, size.height / 2))
     }
 }
