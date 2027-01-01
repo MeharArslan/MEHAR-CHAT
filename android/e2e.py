@@ -28,7 +28,10 @@ def wait(s, sec=30, exact=False):
         b = find(s, exact)
         if b: return b
         time.sleep(.5)
-    shot('missing'); raise SystemExit(f'NOT FOUND on screen: {s!r}\nscreen: {words()}\n' + sh('sh', '-c', "adb logcat -d | grep -iE 'FATAL|AndroidRuntime|DEBUG |libc|signal|abort|Caused by|mehar|UnsatisfiedLink|tombstone' | tail -80", check=False)[-6000:])
+    shot('missing')
+    crash = sh('sh', '-c', "adb logcat -b crash -d 2>/dev/null | tail -60", check=False)
+    exit = sh('sh', '-c', f"for pkg in {A} {B}; do echo \"== $pkg ==\"; adb shell dumpsys activity exit-info $pkg 2>/dev/null | grep -iE 'reason:|subReason:|description:|status:' | head -8; done", check=False)
+    raise SystemExit(f'NOT FOUND on screen: {s!r}\nscreen: {words()}\n--- CRASH BUFFER ---\n{crash[-4000:]}\n--- EXIT INFO ---\n{exit}')
 def tap(b): adb('input', 'tap', str((b[0] + b[2]) // 2), str((b[1] + b[3]) // 2)); time.sleep(.6)
 def focused(): return 'focused="true"' in ''.join(l for l in re.findall(r'<node [^>]*EditText[^>]*>', adb('cat', '/sdcard/u.xml')))
 def still(get):
