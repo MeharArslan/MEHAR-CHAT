@@ -286,6 +286,23 @@ internal fun Wave(levels: List<Int>, part: Float, modifier: Modifier, dot: Color
     }
 }
 
+/** WhatsApp-style LIVE recording waveform: fixed-width bars anchored to the right, newest on the far right, older
+ *  scrolling off to the left as you keep speaking. Height follows the microphone loudness. */
+@Composable
+internal fun LiveWave(levels: List<Int>, modifier: Modifier, color: Color) {
+    Canvas(modifier) {
+        val barW = 3.dp.toPx(); val step = barW + 2.dp.toPx()
+        val n = (size.width / step).toInt().coerceAtLeast(1)
+        val shown = levels.takeLast(n); if (shown.isEmpty()) return@Canvas
+        val top = maxOf(6, shown.max())
+        val base = n - shown.size
+        shown.forEachIndexed { k, v ->
+            val h = maxOf(barW, size.height * (.12f + .88f * v / top))
+            drawRoundRect(color, Offset((base + k) * step, (size.height - h) / 2), Size(barW, h), CornerRadius(barW / 2))
+        }
+    }
+}
+
 @Composable
 private fun PlaceCard(p: Place, open: () -> Unit) = Column(Modifier.width(260.dp).clip(RoundedCornerShape(10.dp)).clickable(onClickLabel = "Open map", onClick = open)) {
     Box(Modifier.fillMaxWidth().height(140.dp).background(MaterialTheme.colorScheme.surfaceContainerHighest), Alignment.Center) { p.thumb?.let { Thumb(it, Modifier.fillMaxSize()) }; Icon(Icons.Filled.LocationOn, "Location", Modifier.size(40.dp), tint = Color(0xFFD32F2F)) }

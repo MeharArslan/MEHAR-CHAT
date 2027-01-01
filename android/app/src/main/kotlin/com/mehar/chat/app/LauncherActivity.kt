@@ -74,13 +74,16 @@ class LauncherActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             MeharTheme(ThemeChoice.entries[0]) {
-                var screen by remember { mutableStateOf(if (coreGranted()) "login" else "perms") }
                 var email by remember { mutableStateOf(EnterpriseAuth.currentEmail(this)) }
-                LaunchedEffect(screen) { if (screen == "login" && email != null) screen = "menu" }
+                // After sign-in: first time → set a secret code; afterwards → the calculator lock on every open.
+                fun afterAuth() = if (LockStore.hasCode(this)) "calc" else "setcode"
+                var screen by remember { mutableStateOf(when { !coreGranted() -> "perms"; email == null -> "login"; else -> afterAuth() }) }
                 Surface(Modifier.fillMaxSize()) {
                     when (screen) {
-                        "perms" -> PermissionGate { screen = "login" }
-                        "login" -> LoginScreen(onSignedIn = { email = it; screen = "menu"; afterSignIn(it) })
+                        "perms" -> PermissionGate { screen = if (email != null) afterAuth() else "login" }
+                        "login" -> LoginScreen(onSignedIn = { email = it; afterSignIn(it); screen = afterAuth() })
+                        "setcode" -> SetCodeScreen { screen = "menu" }
+                        "calc" -> CalculatorLock { screen = "menu" }
                         "backup" -> BackupScreen { screen = "menu" }
                         else -> MenuScreen(email, open = { screen = it }) { EnterpriseAuth.signOut(this); email = null; screen = "login" }
                     }

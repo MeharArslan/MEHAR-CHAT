@@ -89,7 +89,7 @@ internal fun Composer(rt: ChatRuntime, text: TextFieldValue, setText: (TextField
                 trailingIcon = if (editing) null else ({ Row { IconButton(attach) { Icon(MIcons.Attach, "Attach") }; if (text.text.isEmpty()) IconButton(camera) { Icon(MIcons.Camera, "Take photo") } } }),
                 colors = TextFieldDefaults.colors(focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent, focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent))
             else Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("●", color = MaterialTheme.colorScheme.error); Text(" " + duration(ms), Modifier.width(56.dp)); Wave(live.toList(), 1f, Modifier.weight(1f).height(32.dp))
+                Text("●", color = MaterialTheme.colorScheme.error); Text(" " + duration(ms), Modifier.width(56.dp)); LiveWave(live.toList(), Modifier.weight(1f).height(32.dp), MaterialTheme.colorScheme.primary)
                 if (rec == Rec.HOLD) Text(if (shift < -60) "Let go to cancel" else "‹ Slide to cancel", Modifier.padding(start = 8.dp), style = MaterialTheme.typography.bodySmall)
                 else { IconButton({ end(false, false) }) { Icon(Icons.Filled.Delete, "Cancel recording", tint = MaterialTheme.colorScheme.error) }; IconButton({ end(true, true) }) { Icon(MIcons.Stop, "Stop and listen") } }
             }

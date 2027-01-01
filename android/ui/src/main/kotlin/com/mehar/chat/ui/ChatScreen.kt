@@ -62,6 +62,22 @@ fun ChatScreen(rt: ChatRuntime, chatId: String, me: String, back: () -> Unit) {
     /** Set while looking at an old message; null = the newest are at the bottom. */
     var startAt by remember(chatId) { mutableStateOf<Long?>(null) }
     val rows = remember(chatId, startAt) { rt.messages(chatId, startAt) }.collectAsLazyPagingItems()
+    // Auto-play the next voice note when one finishes (WhatsApp style): find the clip that ended, then play the
+    // nearest newer single-voice message (newer = lower index in this newest-first list).
+    DisposableEffect(chatId) {
+        rt.player.onFinished = onFinished@{ fileId ->
+            val items = rows.itemSnapshotList.items
+            val i = items.indexOfFirst { msg -> msg.files.any { it.id == fileId } }
+            if (i <= 0) return@onFinished
+            val next = (i - 1 downTo 0).map { items[it] }.firstOrNull { it.files.size == 1 && it.files[0].voice } ?: return@onFinished
+            val f = next.files[0]
+            scope.launch(kotlinx.coroutines.Dispatchers.Main) {
+                if (!next.mine && !next.played) rt.markPlayed(next.id)
+                rt.player.toggle(f.id) { rt.media.source(f) }
+            }
+        }
+        onDispose { rt.player.onFinished = null }
+    }
     val online by rt.online.collectAsStateWithLifecycle(); val typing by rt.typing.collectAsStateWithLifecycle()
     val list = rememberLazyListState(); val snack = remember { SnackbarHostState() }; val clip = LocalClipboardManager.current
     var verify by remember { mutableStateOf(false) }; var info by remember { mutableStateOf(false) }

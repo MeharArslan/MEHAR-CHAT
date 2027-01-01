@@ -3,6 +3,11 @@ package com.mehar.chat.data
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
+import android.os.PowerManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -275,6 +280,43 @@ class SoundPlayer(private val c: Context, private val scope: CoroutineScope) {
     private val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT).setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
         .setOnAudioFocusChangeListener { if (it <= AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) pause() }.build()
 
+    /** Called with the finished file id when a clip plays to the end — lets the chat auto-play the next voice note (WhatsApp style). */
+    var onFinished: ((String) -> Unit)? = null
+
+    // ---- Proximity: hold the phone to the ear → earpiece + screen off, like WhatsApp -----------------
+    private val sensors = c.getSystemService(SensorManager::class.java)
+    private val proximity = sensors?.getDefaultSensor(Sensor.TYPE_PROXIMITY)
+    @Suppress("DEPRECATION")
+    private val proxLock = try { c.getSystemService(PowerManager::class.java)?.newWakeLock(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK, "mehar:voice") } catch (_: Throwable) { null }
+    private var near = false
+    private val proxListener = object : SensorEventListener {
+        override fun onSensorChanged(e: SensorEvent) {
+            val n = e.values.isNotEmpty() && e.values[0] < (proximity?.maximumRange ?: 5f) && e.values[0] < 5f
+            if (n != near) { near = n; routeAudio() }
+        }
+        override fun onAccuracyChanged(s: Sensor?, a: Int) {}
+    }
+    private fun routeAudio() {
+        val m = p ?: return
+        try {
+            if (Build.VERSION.SDK_INT >= 28) {
+                if (near) m.preferredDevice = audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
+                else m.preferredDevice = null
+            }
+        } catch (_: Throwable) {}
+    }
+    private fun startProximity() {
+        if (proximity == null) return
+        try { sensors?.registerListener(proxListener, proximity, SensorManager.SENSOR_DELAY_NORMAL) } catch (_: Throwable) {}
+        try { if (proxLock?.isHeld != true) proxLock?.acquire() } catch (_: Throwable) {}
+    }
+    private fun stopProximity() {
+        try { sensors?.unregisterListener(proxListener) } catch (_: Throwable) {}
+        try { if (proxLock?.isHeld == true) proxLock?.release() } catch (_: Throwable) {}
+        near = false
+        try { if (Build.VERSION.SDK_INT >= 28) p?.preferredDevice = null } catch (_: Throwable) {}
+    }
+
     /** Call on the main thread. */
     fun toggle(id: String, source: () -> MediaDataSource): Boolean {
         val cur = _now.value
@@ -287,12 +329,12 @@ class SoundPlayer(private val c: Context, private val scope: CoroutineScope) {
             p = m; _now.value = Playing(id, false, 0, m.duration.toLong(), speed); resume(); true
         } catch (_: Exception) { m.release(); _now.value = null; false }
     }
-    private fun resume() { val m = p ?: return; audio.requestAudioFocus(focus); m.start(); if (speed != 1f) m.playbackParams = m.playbackParams.setSpeed(speed); update(true); tick?.cancel(); tick = scope.launch(Dispatchers.Main) { while (isActive) { delay(100); update(p?.isPlaying == true) } } }
-    fun pause() { p?.let { if (it.isPlaying) it.pause() }; tick?.cancel(); update(false); audio.abandonAudioFocusRequest(focus) }
+    private fun resume() { val m = p ?: return; audio.requestAudioFocus(focus); m.start(); if (speed != 1f) m.playbackParams = m.playbackParams.setSpeed(speed); update(true); startProximity(); routeAudio(); tick?.cancel(); tick = scope.launch(Dispatchers.Main) { while (isActive) { delay(100); update(p?.isPlaying == true) } } }
+    fun pause() { p?.let { if (it.isPlaying) it.pause() }; tick?.cancel(); update(false); stopProximity(); audio.abandonAudioFocusRequest(focus) }
     fun seek(part: Float) { val m = p ?: return; m.seekTo((m.duration * part.coerceIn(0f, 1f)).toInt()); update(m.isPlaying) }
     fun nextSpeed() { speed = when (speed) { 1f -> 1.5f; 1.5f -> 2f; else -> 1f }; p?.let { if (it.isPlaying) it.playbackParams = it.playbackParams.setSpeed(speed) }; update(p?.isPlaying == true) }
-    private fun finish() { tick?.cancel(); p?.seekTo(0); audio.abandonAudioFocusRequest(focus); _now.update { it?.copy(on = false, at = 0) } }
-    fun stop() { tick?.cancel(); p?.release(); p = null; _now.value = null; audio.abandonAudioFocusRequest(focus) }
+    private fun finish() { tick?.cancel(); p?.seekTo(0); stopProximity(); audio.abandonAudioFocusRequest(focus); val id = _now.value?.id; _now.update { it?.copy(on = false, at = 0) }; id?.let { onFinished?.invoke(it) } }
+    fun stop() { tick?.cancel(); p?.release(); p = null; _now.value = null; stopProximity(); audio.abandonAudioFocusRequest(focus) }
     private fun update(on: Boolean) { val m = p ?: return; _now.update { it?.copy(on = on, at = m.currentPosition.toLong(), speed = speed) } }
 }
 
