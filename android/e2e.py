@@ -46,7 +46,7 @@ def typein(get, text):
     raise SystemExit('text field does not take focus: ' + str(words()))
 def write(label, text): typein(lambda: wait(label), text)
 def back(): adb('input', 'keyevent', '4'); time.sleep(.8)
-def start(p): adb('am', 'start', '-W', '-n', f'{p}/{ACT}'); time.sleep(1.5)
+def start(p): adb('am', 'start', '-W', '-n', f'{p}/{ACT}', check=False); time.sleep(1.5)
 def hide():
     # Closes the keyboard only when there is one; otherwise "back" would leave the page.
     if 'mInputShown=true' in adb('dumpsys', 'input_method', check=False): back()
