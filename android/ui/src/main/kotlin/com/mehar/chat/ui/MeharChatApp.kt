@@ -13,6 +13,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
@@ -86,7 +88,13 @@ private fun Home(rt: ChatRuntime, openPage: String?, theme: ThemeChoice, setThem
     var onlyUnread by rememberSaveable { mutableStateOf(false) }; val stored by remember { rt.chats(true) }.collectAsStateWithLifecycle(emptyList())
     var hits by remember { mutableStateOf<List<MessageRow>>(emptyList()) }
     LaunchedEffect(query) { val q = query; hits = if (q.isNullOrBlank()) emptyList() else { delay(200); rt.search(q) } }
-    BackHandler(tab != 0 || archived || query != null) { when { query != null -> query = null; archived -> archived = false; else -> tab = 0 } }
+    // WhatsApp-style chat-list selection: long-press a chat → a contextual action bar in the header (not a bottom sheet).
+    var selected by remember { mutableStateOf<Chat?>(null) }; var selMenu by remember { mutableStateOf(false) }
+    var confirmDel by remember { mutableStateOf<Chat?>(null) }; var confirmClear by remember { mutableStateOf<Chat?>(null) }
+    val selScope = rememberSafeScope(rt)
+    fun act(run: suspend () -> Unit) { selected = null; selScope.launch { runCatching { run(); rt.awaitEngine()?.sync() } } }
+    LaunchedEffect(chats) { selected?.let { s -> selected = chats?.firstOrNull { it.id == s.id } } }
+    BackHandler(selected != null || tab != 0 || archived || query != null) { when { selected != null -> selected = null; query != null -> query = null; archived -> archived = false; else -> tab = 0 } }
     Scaffold(
         topBar = {
             val q = query
@@ -94,6 +102,22 @@ private fun Home(rt: ChatRuntime, openPage: String?, theme: ThemeChoice, setThem
                 val focus = remember { FocusRequester() }; LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
                 TextField(q, { query = it }, Modifier.fillMaxWidth().focusRequester(focus), placeholder = { Text("Search chats and messages") }, singleLine = true, colors = TextFieldDefaults.colors(focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent, focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent))
             }, navigationIcon = { IconButton({ query = null }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Close search") } }, actions = { if (q.isNotEmpty()) IconButton({ query = "" }) { Icon(Icons.Filled.Close, "Clear") } })
+            else if (selected != null && tab == 0) { val s = selected!!; val sMuted = (s.mutedUntil ?: 0) > System.currentTimeMillis(); val sFresh = s.unread > 0 || s.markedUnread
+                TopAppBar({ Text("1") }, colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                    navigationIcon = { IconButton({ selected = null }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Cancel selection") } },
+                    actions = {
+                        IconButton({ act { rt.api.updateChat(s.id, pinned = s.pinnedAt == null) } }) { Icon(MIcons.Pin, if (s.pinnedAt == null) "Pin" else "Unpin") }
+                        IconButton({ act { rt.api.updateChat(s.id, unmute = sMuted, mutedUntil = if (sMuted) null else System.currentTimeMillis() + 8 * 3_600_000L) } }) { Icon(if (sMuted) MIcons.Unmute else MIcons.Mute, if (sMuted) "Unmute" else "Mute") }
+                        IconButton({ act { rt.api.updateChat(s.id, archived = !s.archived) } }) { Icon(MIcons.Archive, if (s.archived) "Unarchive" else "Archive") }
+                        IconButton({ confirmDel = s; selected = null }) { Icon(Icons.Filled.Delete, "Delete") }
+                        IconButton({ selMenu = true }) { Icon(Icons.Filled.MoreVert, "More") }
+                        DropdownMenu(selMenu, { selMenu = false }) {
+                            if (sFresh) DropdownMenuItem({ Text("Mark as read") }, { selMenu = false; act { rt.markRead(s.id, true) } })
+                            else DropdownMenuItem({ Text("Mark as unread") }, { selMenu = false; act { rt.api.updateChat(s.id, unread = true) } })
+                            DropdownMenuItem({ Text("Clear chat") }, { selMenu = false; confirmClear = s; selected = null })
+                        }
+                    })
+            }
             else TopAppBar({ Text(if (tab == 1) "Settings" else if (archived) "Archived" else "MEHAR CHAT", fontWeight = FontWeight.Bold) }, navigationIcon = { if (tab == 0 && archived) IconButton({ archived = false }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } })
         },
         // Calls is reserved for a future upgrade and is not shown until it works.
@@ -131,7 +155,7 @@ private fun Home(rt: ChatRuntime, openPage: String?, theme: ThemeChoice, setThem
                         }
                     }
                     if (!archived && query == null && stored.isNotEmpty()) item("archive") { ListItem({ Text("Archived", fontWeight = FontWeight.SemiBold) }, Modifier.clickable { archived = true }, leadingContent = { Icon(MIcons.Archive, null, Modifier.padding(horizontal = 12.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) }, trailingContent = { Text("${stored.size}") }) }
-                    items(shown, { it.id }, { "chat" }) { c -> ChatItem(c, rt, typingNow(typing[c.id]), open) }
+                    items(shown, { it.id }, { "chat" }) { c -> ChatItem(c, rt, typingNow(typing[c.id]), selected?.id == c.id, { selected = it }, if (selected != null) { { selected = c } } else open) }
                     if (hits.isNotEmpty()) item("h") { Text("Messages", Modifier.padding(16.dp, 12.dp), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary) }
                     items(hits, { it.row }, { "hit" }) { m -> ListItem({ Text(all.orEmpty().firstOrNull { it.id == m.chatId }?.name ?: "Chat") }, Modifier.clickable { open(m.chatId) }, supportingContent = { Text(m.text, maxLines = 2, overflow = TextOverflow.Ellipsis) }, trailingContent = { Text(listTime(m.at)) }) }
                 }
@@ -140,14 +164,16 @@ private fun Home(rt: ChatRuntime, openPage: String?, theme: ThemeChoice, setThem
             }
         }
     }
+    confirmDel?.let { s -> AlertDialog({ confirmDel = null }, { TextButton({ confirmDel = null; act { rt.api.updateChat(s.id, remove = true) } }) { Text("Delete chat") } }, dismissButton = { TextButton({ confirmDel = null }) { Text("Cancel") } }, title = { Text("Delete chat with ${s.name}?") }, text = { Text("All messages, photos and files in this chat are deleted for you, on all your phones. ${s.name} keeps their copy. This cannot be undone.") }) }
+    confirmClear?.let { s -> AlertDialog({ confirmClear = null }, { TextButton({ confirmClear = null; act { rt.api.updateChat(s.id, clear = true) } }) { Text("Clear chat") } }, dismissButton = { TextButton({ confirmClear = null }) { Text("Cancel") } }, title = { Text("Clear this chat?") }, text = { Text("All messages in the chat with ${s.name} are removed from this account. The chat stays in your list.") }) }
 }
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
-fun ChatItem(c: Chat, rt: ChatRuntime?, typing: String? = null, open: (String) -> Unit) {
-    var menu by remember { mutableStateOf(false) }; var remove by remember { mutableStateOf(false) }; var problem by remember { mutableStateOf<String?>(null) }; val scope = rememberSafeScope(rt)
+fun ChatItem(c: Chat, rt: ChatRuntime?, typing: String? = null, selectedNow: Boolean = false, onSelect: (Chat) -> Unit = {}, open: (String) -> Unit) {
     val muted = (c.mutedUntil ?: 0) > System.currentTimeMillis(); val fresh = c.unread > 0 || c.markedUnread
     ListItem(
+        colors = ListItemDefaults.colors(containerColor = if (selectedNow) MaterialTheme.colorScheme.primary.copy(alpha = .14f) else Color.Transparent),
         headlineContent = { Text(c.name, fontWeight = if (fresh) FontWeight.Bold else FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis) },
         supportingContent = {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -175,22 +201,8 @@ fun ChatItem(c: Chat, rt: ChatRuntime?, typing: String? = null, open: (String) -
                 }
             }
         },
-        modifier = Modifier.combinedClickable(onClick = { open(c.id) }, onLongClick = { if (rt != null) menu = true }),
+        modifier = Modifier.combinedClickable(onClick = { open(c.id) }, onLongClick = { if (rt != null) onSelect(c) }),
     )
-    if (rt == null) return
-    fun change(run: suspend (Api) -> Unit) { scope.launch { problem = attempt { run(rt.api); rt.awaitEngine()?.sync() } } }
-    if (menu) ModalBottomSheet({ menu = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        Column(Modifier.navigationBarsPadding().padding(bottom = 12.dp)) {
-            Text(c.name, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), style = MaterialTheme.typography.titleMedium)
-            @Composable fun item(label: String, red: Boolean = false, run: () -> Unit) = ListItem({ Text(label, color = if (red) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface) }, Modifier.clickable { menu = false; run() }, colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent))
-            item(if (c.pinnedAt == null) "Pin" else "Unpin") { change { it.updateChat(c.id, pinned = c.pinnedAt == null) } }
-            if (fresh) item("Mark as read") { change { rt.markRead(c.id, true) } } else item("Mark as unread") { change { it.updateChat(c.id, unread = true) } }
-            item(if (c.archived) "Unarchive" else "Archive") { change { it.updateChat(c.id, archived = !c.archived) } }
-            if (muted) item("Unmute") { change { it.updateChat(c.id, unmute = true) } } else { item("Mute for 8 hours") { change { it.updateChat(c.id, mutedUntil = System.currentTimeMillis() + 8 * 3_600_000L) } }; item("Mute for a year") { change { it.updateChat(c.id, mutedUntil = System.currentTimeMillis() + 365L * 86_400_000) } } }
-            item("Delete chat", true) { remove = true }
-        }
-    }
-    if (remove) AlertDialog({ remove = false }, { TextButton({ remove = false; change { it.updateChat(c.id, remove = true) } }) { Text("Delete chat") } }, dismissButton = { TextButton({ remove = false }) { Text("Cancel") } }, title = { Text("Delete chat with ${c.name}?") }, text = { Text("All messages, photos and files in this chat are deleted for you, on all your phones. ${c.name} keeps their copy. This cannot be undone.") })
     problem?.let { AlertDialog({ problem = null }, { TextButton({ problem = null }) { Text("OK") } }, text = { Text(it) }) }
 }
 

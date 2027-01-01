@@ -86,7 +86,7 @@ fun ChatScreen(rt: ChatRuntime, chatId: String, me: String, back: () -> Unit) {
     var reply by remember { mutableStateOf<Message?>(null) }; var editing by remember { mutableStateOf<Message?>(null) }; var delete by remember { mutableStateOf<List<Message>>(emptyList()) }; var forward by remember { mutableStateOf<List<String>>(emptyList()) }; var about by remember { mutableStateOf<Message?>(null) }
     var text by remember(chatId) { mutableStateOf<TextFieldValue?>(null) }; var flash by remember { mutableStateOf<String?>(null) }; var target by remember { mutableStateOf<String?>(null) }
     var attach by remember { mutableStateOf(false) }; var preview by remember { mutableStateOf<List<Picked>>(emptyList()) }; var place by remember { mutableStateOf(false) }; var viewer by remember { mutableStateOf<Pair<Message, FileRef>?>(null) }; var photo by remember { mutableStateOf(false) }
-    var unread by remember(chatId) { mutableStateOf<Unread?>(null) }; var shown by remember(chatId) { mutableStateOf(false) }; var front by remember { mutableStateOf(false) }; var spot by remember { mutableStateOf<Rect?>(null) }; var area by remember { mutableStateOf(Rect.Zero) }; var menu by remember { mutableStateOf(false) }; var search by remember { mutableStateOf(false) }; var panel by remember { mutableStateOf(false) }
+    var unread by remember(chatId) { mutableStateOf<Unread?>(null) }; var shown by remember(chatId) { mutableStateOf(false) }; var front by remember { mutableStateOf(false) }; var spot by remember { mutableStateOf<Rect?>(null) }; var area by remember { mutableStateOf(Rect.Zero) }; var menu by remember { mutableStateOf(false) }; var search by remember { mutableStateOf(false) }; var panel by remember { mutableStateOf(false) }; var clearChat by remember { mutableStateOf(false) }
     val c = chat; val name = c?.name.orEmpty()
     fun say(t: String) { scope.launch { snack.showSnackbar(t) } }
     fun act(run: suspend () -> Unit) { scope.launch { attempt(run)?.let { snack.showSnackbar(it) } } }
@@ -170,6 +170,7 @@ fun ChatScreen(rt: ChatRuntime, chatId: String, me: String, back: () -> Unit) {
                         DropdownMenuItem({ Text("Contact info") }, { menu = false; info = true })
                         DropdownMenuItem({ Text("Search in chat") }, { menu = false; search = true })
                         DropdownMenuItem({ Text(if (quiet) "Unmute" else "Mute for 8 hours") }, { menu = false; act { rt.api.updateChat(chatId, unmute = quiet, mutedUntil = if (quiet) null else System.currentTimeMillis() + 8 * 3_600_000L); rt.awaitEngine()?.sync() } })
+                        DropdownMenuItem({ Text("Clear chat") }, { menu = false; clearChat = true })
                     }
                 },
             )
@@ -195,7 +196,11 @@ fun ChatScreen(rt: ChatRuntime, chatId: String, me: String, back: () -> Unit) {
                 if (rows.loadState.refresh is LoadState.Loading && rows.itemCount == 0) CircularProgressIndicator(Modifier.align(Alignment.Center))
                 if (rows.itemCount == 0 && rows.loadState.refresh is LoadState.NotLoading) Text("Messages here are end-to-end encrypted.\nSay salam to start.", Modifier.align(Alignment.Center), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 val away by remember { derivedStateOf { list.firstVisibleItemIndex > 8 } }
-                if (away || startAt != null) SmallFloatingActionButton({ scope.launch { startAt = null; list.scrollToItem(0) } }, Modifier.align(Alignment.BottomEnd).padding(12.dp)) { BadgedBox({ if ((c?.unread ?: 0) > 0) Badge { Text("${c?.unread}") } }) { Icon(Icons.Filled.KeyboardArrowDown, "Latest messages") } }
+                if (away || startAt != null) BadgedBox({ if ((c?.unread ?: 0) > 0) Badge(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary) { Text("${c?.unread}") } }, Modifier.align(Alignment.BottomEnd).padding(end = 14.dp, bottom = 12.dp)) {
+                    Surface({ scope.launch { startAt = null; list.scrollToItem(0) } }, Modifier.size(42.dp), shape = androidx.compose.foundation.shape.CircleShape, color = MaterialTheme.colorScheme.surfaceContainerHigh, shadowElevation = 4.dp, tonalElevation = 2.dp) {
+                        Box(contentAlignment = Alignment.Center) { Icon(Icons.Filled.KeyboardArrowDown, "Latest messages", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    }
+                }
             }
             val quoted = editing ?: reply
             val answer: (@Composable () -> Unit)? = if (quoted == null) null else ({
@@ -243,6 +248,7 @@ fun ChatScreen(rt: ChatRuntime, chatId: String, me: String, back: () -> Unit) {
                 if (i.second != null) Text(i.second!!) else if (x == null) CircularProgressIndicator() else { Text("Sent: " + t(x.sentAt)); Text("Delivered: " + t(x.deliveredAt)); Text("Read: " + if (x.readAt == null && rt.me.value?.readReceipts == false) "Read receipts are off" else t(x.readAt)); if (m.files.any { f -> f.voice }) Text("Played: " + t(x.playedAt)) } }
         })
     }
+    if (clearChat) AlertDialog({ clearChat = false }, { TextButton({ clearChat = false; act { rt.api.updateChat(chatId, clear = true); rt.awaitEngine()?.sync() } }) { Text("Clear chat") } }, dismissButton = { TextButton({ clearChat = false }) { Text("Cancel") } }, title = { Text("Clear this chat?") }, text = { Text("All messages in this chat are removed from this account. The chat stays in your list.") })
     if (delete.isNotEmpty()) {
         val l = delete; val own = l.all { it.mine && !it.deleted }; val my by rt.me.collectAsStateWithLifecycle(); val all = own && (my?.special == true || l.all { System.currentTimeMillis() - it.at < DELETE_WINDOW })
         AlertDialog({ delete = emptyList() }, {
