@@ -66,7 +66,7 @@ fun ChatScreen(rt: ChatRuntime, chatId: String, me: String, back: () -> Unit) {
     // nearest newer single-voice message (newer = lower index in this newest-first list).
     DisposableEffect(chatId) {
         rt.player.onFinished = onFinished@{ fileId ->
-            val items = rows.itemSnapshotList.items
+            val items = rows.itemSnapshotList.items.map { it.toCore() }
             val i = items.indexOfFirst { msg -> msg.files.any { it.id == fileId } }
             if (i <= 0) return@onFinished
             val next = (i - 1 downTo 0).map { items[it] }.firstOrNull { it.files.size == 1 && it.files[0].voice } ?: return@onFinished
