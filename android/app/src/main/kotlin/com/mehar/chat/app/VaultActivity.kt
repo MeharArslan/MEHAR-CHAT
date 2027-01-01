@@ -56,11 +56,6 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.*
 
-/**
- * Native backup-vault viewer (admin only). Reads the encrypted vault at meharbackup.duckdns.org with
- * the admin's Firebase token, decrypts on the phone, and shows Overview / Gallery / Files / Chats /
- * Settings natively. The admin can switch between backed-up accounts. Web viewer stays in Settings.
- */
 class VaultActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -72,8 +67,8 @@ class VaultActivity : ComponentActivity() {
 
 private object VCache {
     val thumbs = android.util.LruCache<Long, androidx.compose.ui.graphics.ImageBitmap>(150)
-    val datasets = HashMap<String, JSONArray>()   // key = "uid|kind"
-    val sem = Semaphore(3)                         // cap concurrent decrypt+decode so we never OOM
+    val datasets = HashMap<String, JSONArray>()
+    val sem = Semaphore(3)
     fun clearForSwitch() { thumbs.evictAll(); datasets.clear() }
 }
 
@@ -84,7 +79,19 @@ private val KINDS = listOf(
     Triple("location", "Location", "📍"), Triple("apps", "Apps", "📦"), Triple("device", "Device", "📱")
 )
 
-// decrypt + decode a bitmap, capped by the semaphore and guarded against OOM
+// tapping a kind on Home jumps to its section: Pair(bottomTabIndex, subTabIndex)
+private fun navFor(kind: String): Pair<Int, Int> = when (kind) {
+    "photo" -> 1 to 0; "video" -> 1 to 1; "audio" -> 1 to 2
+    "document" -> 2 to 0
+    "sms" -> 3 to 0; "calllog" -> 3 to 1; "contact" -> 3 to 2; "notification" -> 3 to 3
+    "calendar" -> 3 to 4; "apps" -> 3 to 5; "location" -> 3 to 6; "device" -> 3 to 7
+    else -> 0 to 0
+}
+
+private sealed interface Overlay
+private class MediaOv(val files: List<VaultApi.VFile>, val start: Int) : Overlay
+private class ThreadOv(val title: String, val sub: String, val msgs: List<JSONObject>) : Overlay
+
 private suspend fun decodeBitmap(token: String, key: ByteArray, id: Long, target: Int): androidx.compose.ui.graphics.ImageBitmap? =
     VCache.sem.withPermit {
         withContext(Dispatchers.IO) {
@@ -94,9 +101,8 @@ private suspend fun decodeBitmap(token: String, key: ByteArray, id: Long, target
                 BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
                 var s = 1
                 while (o.outWidth / s > target || o.outHeight / s > target) s *= 2
-                val b = BitmapFactory.decodeByteArray(bytes, 0, bytes.size,
-                    BitmapFactory.Options().apply { inSampleSize = s; inPreferredConfig = android.graphics.Bitmap.Config.RGB_565 })
-                b?.asImageBitmap()
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size,
+                    BitmapFactory.Options().apply { inSampleSize = s; inPreferredConfig = android.graphics.Bitmap.Config.RGB_565 })?.asImageBitmap()
             } catch (_: OutOfMemoryError) { null } catch (_: Throwable) { null }
         }
     }
@@ -105,10 +111,10 @@ private suspend fun decryptToFile(ctx: android.content.Context, token: String, k
     withContext(Dispatchers.IO) {
         try {
             val bytes = VaultApi.open(token, key, f.id)
-            val dir = File(ctx.cacheDir, "open").apply { mkdirs() }   // exposed by the :data FileProvider
+            val dir = File(ctx.cacheDir, "open").apply { mkdirs() }
             val safe = f.name.ifEmpty { "file-${f.id}" }.replace(Regex("[^A-Za-z0-9._-]"), "_")
             val out = File(dir, "${f.id}_$safe")
-            if (!out.exists() || out.length().toLong() == 0L) out.writeBytes(bytes)
+            if (!out.exists() || out.length() == 0L) out.writeBytes(bytes)
             out
         } catch (_: Throwable) { null }
     }
@@ -124,20 +130,21 @@ private fun VaultRoot(onClose: () -> Unit) {
     var key by remember { mutableStateOf<ByteArray?>(null) }
     var err by remember { mutableStateOf<String?>(null) }
     var tab by remember { mutableIntStateOf(0) }
-    var menu by remember { mutableStateOf(false) }
+    var gSub by remember { mutableIntStateOf(0) }
+    var cSub by remember { mutableIntStateOf(0) }
+    var overlay by remember { mutableStateOf<Overlay?>(null) }
+    var sheet by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         val t = EnterpriseAuth.idToken(ctx)
         if (t == null) { err = "Sign in as admin first."; return@LaunchedEffect }
         token = t
         try {
-            val accs = VaultApi.accounts(t)
-            accounts = accs
+            val accs = VaultApi.accounts(t); accounts = accs
             val def = accs.firstOrNull { it.email.equals(EnterpriseAuth.ADMIN_EMAIL, true) } ?: accs.firstOrNull()
             selUid = def?.uid; selEmail = def?.email ?: ""
         } catch (e: VaultApi.ApiError) { err = e.friendly() } catch (_: Exception) { err = "Couldn't connect." }
     }
-    // (re)load the selected account's key whenever the selection changes
     LaunchedEffect(selUid) {
         val t = token ?: return@LaunchedEffect
         key = null
@@ -145,60 +152,84 @@ private fun VaultRoot(onClose: () -> Unit) {
         catch (e: VaultApi.ApiError) { err = e.friendly() } catch (_: Exception) { err = "Couldn't load key." }
     }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text("Vault", fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                        if (selEmail.isNotEmpty()) Text(selEmail, fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    // Back: close an open viewer/thread first, then go to Home, then leave the vault.
+    BackHandler(enabled = overlay != null || tab != 0) {
+        if (overlay != null) overlay = null else tab = 0
+    }
+
+    fun switchTo(a: VaultApi.Account) {
+        if (a.uid != selUid) { VCache.clearForSwitch(); selUid = a.uid; selEmail = a.email; tab = 0; gSub = 0; cSub = 0; overlay = null }
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        Scaffold(
+            topBar = {
+                TopAppBar(
+                    title = { Text("Vault", fontWeight = FontWeight.Bold) },
+                    navigationIcon = { IconButton(onClick = onClose) { Icon(Icons.Default.ArrowBack, null) } },
+                    actions = {
+                        if (accounts.isNotEmpty()) AssistChip(
+                            onClick = { if (accounts.size > 1) sheet = true },
+                            label = { Text(shortEmail(selEmail), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 150.dp)) },
+                            leadingIcon = { Icon(Icons.Default.AccountCircle, null, Modifier.size(18.dp)) },
+                            trailingIcon = { if (accounts.size > 1) Icon(Icons.Default.ExpandMore, null, Modifier.size(18.dp)) },
+                            modifier = Modifier.padding(end = 8.dp)
+                        )
                     }
-                },
-                navigationIcon = { IconButton(onClick = onClose) { Icon(Icons.Default.ArrowBack, null) } },
-                actions = {
-                    if (accounts.size > 1) {
-                        IconButton(onClick = { menu = true }) { Icon(Icons.Default.SwitchAccount, "Switch account") }
-                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                            accounts.forEach { a ->
-                                DropdownMenuItem(
-                                    text = { Text((a.email.ifEmpty { a.uid }) + "  (${a.n})", fontSize = 13.sp) },
-                                    onClick = {
-                                        menu = false
-                                        if (a.uid != selUid) { VCache.clearForSwitch(); selUid = a.uid; selEmail = a.email; tab = 0 }
-                                    })
-                            }
-                        }
+                )
+            },
+            bottomBar = {
+                NavigationBar {
+                    val items = listOf("Home" to Icons.Default.Home, "Gallery" to Icons.Default.PhotoLibrary,
+                        "Files" to Icons.Default.Folder, "Chats" to Icons.Default.Chat, "Settings" to Icons.Default.Settings)
+                    items.forEachIndexed { i, (label, icon) ->
+                        NavigationBarItem(selected = tab == i, onClick = { tab = i },
+                            icon = { Icon(icon, null) }, label = { Text(label, fontSize = 11.sp) })
                     }
                 }
-            )
-        },
-        bottomBar = {
-            NavigationBar {
-                val items = listOf("Home" to Icons.Default.Home, "Gallery" to Icons.Default.PhotoLibrary,
-                    "Files" to Icons.Default.Folder, "Chats" to Icons.Default.Chat, "Settings" to Icons.Default.Settings)
-                items.forEachIndexed { i, (label, icon) ->
-                    NavigationBarItem(selected = tab == i, onClick = { tab = i },
-                        icon = { Icon(icon, null) }, label = { Text(label, fontSize = 11.sp) })
+            }
+        ) { pad ->
+            Box(Modifier.padding(pad).fillMaxSize()) {
+                val t = token; val k = key
+                when {
+                    err != null && accounts.isEmpty() -> CenterMsg(err!!)
+                    t == null || k == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                    else -> when (tab) {
+                        0 -> OverviewTab(t, selUid) { kind -> val (nt, ns) = navFor(kind); if (nt == 1) gSub = ns; if (nt == 3) cSub = ns; tab = nt }
+                        1 -> GalleryTab(t, k, selUid, gSub, { gSub = it }) { files, start -> overlay = MediaOv(files, start) }
+                        2 -> FilesTab(t, k, selUid)
+                        3 -> ChatsTab(t, k, selUid, cSub, { cSub = it }) { title, sub, msgs -> overlay = ThreadOv(title, sub, msgs) }
+                        else -> SettingsTab(t, accounts) { switchTo(it) }
+                    }
                 }
             }
         }
-    ) { pad ->
-        Box(Modifier.padding(pad).fillMaxSize()) {
-            val t = token; val k = key
-            when {
-                err != null && accounts.isEmpty() -> CenterMsg(err!!)
-                t == null || k == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-                else -> when (tab) {
-                    0 -> OverviewTab(t, selUid)
-                    1 -> GalleryTab(t, k, selUid)
-                    2 -> FilesTab(t, k, selUid)
-                    3 -> ChatsTab(t, k, selUid)
-                    else -> SettingsTab(t, accounts) { a ->
-                        if (a.uid != selUid) { VCache.clearForSwitch(); selUid = a.uid; selEmail = a.email; tab = 0 }
+
+        // full-screen overlays (cover the tabs + bottom nav, like the phone's own gallery/chat)
+        val k = key
+        when (val ov = overlay) {
+            is MediaOv -> if (token != null && k != null) MediaViewer(token!!, k, ov.files, ov.start) { overlay = null }
+            is ThreadOv -> ThreadScreen(ov.title, ov.sub, ov.msgs) { overlay = null }
+            null -> {}
+        }
+
+        if (sheet) ModalBottomSheet(onDismissRequest = { sheet = false }) {
+            Text("Switch account", fontWeight = FontWeight.Bold, fontSize = 16.sp, modifier = Modifier.padding(16.dp))
+            accounts.forEach { a ->
+                Row(Modifier.fillMaxWidth().clickable { sheet = false; switchTo(a) }.padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(40.dp).clip(CircleShape).background(avatarColor(a.email.ifEmpty { a.uid })), contentAlignment = Alignment.Center) {
+                        Text(initials(a.email.ifEmpty { a.uid }), color = Color.White, fontWeight = FontWeight.Bold)
                     }
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(a.email.ifEmpty { a.uid }, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
+                        Text("${a.n} items · ${fmtBytes(a.bytes)}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    if (a.uid == selUid) Icon(Icons.Default.Check, null, tint = MaterialTheme.colorScheme.primary)
                 }
             }
+            Spacer(Modifier.height(16.dp))
         }
     }
 }
@@ -210,7 +241,7 @@ private fun VaultRoot(onClose: () -> Unit) {
 
 /* ------------------------------ Overview ------------------------------ */
 @Composable
-private fun OverviewTab(token: String, uid: String?) {
+private fun OverviewTab(token: String, uid: String?, onNav: (String) -> Unit) {
     var stats by remember(uid) { mutableStateOf<VaultApi.Stats?>(null) }
     var status by remember(uid) { mutableStateOf<VaultApi.Status?>(null) }
     LaunchedEffect(uid) {
@@ -221,7 +252,7 @@ private fun OverviewTab(token: String, uid: String?) {
         }
     }
     val s = stats
-    LazyColumn(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    LazyColumn(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         status?.let { st ->
             if (st.phase == "scanning" || st.phase == "uploading") item {
                 Card(Modifier.fillMaxWidth()) {
@@ -248,12 +279,13 @@ private fun OverviewTab(token: String, uid: String?) {
         }
         if (s != null) items(KINDS.filter { s.kinds[it.first]?.let { k -> k.n > 0 } == true }) { (k, label, emoji) ->
             val kd = s.kinds[k]!!
-            Card(Modifier.fillMaxWidth()) {
+            Card(Modifier.fillMaxWidth().clickable { onNav(k) }) {
                 Row(Modifier.padding(14.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(emoji, fontSize = 22.sp); Spacer(Modifier.width(14.dp))
                     Text(label, Modifier.weight(1f), fontWeight = FontWeight.Medium)
                     Text("${kd.n}", fontWeight = FontWeight.Bold); Spacer(Modifier.width(10.dp))
                     Text(fmtBytes(kd.bytes), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+                    Spacer(Modifier.width(6.dp)); Icon(Icons.Default.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
@@ -263,27 +295,24 @@ private fun OverviewTab(token: String, uid: String?) {
 
 /* ------------------------------ Gallery ------------------------------ */
 @Composable
-private fun GalleryTab(token: String, key: ByteArray, uid: String?) {
+private fun GalleryTab(token: String, key: ByteArray, uid: String?, sub: Int, onSub: (Int) -> Unit, onOpen: (List<VaultApi.VFile>, Int) -> Unit) {
     val subTabs = listOf("photo" to "Photos", "video" to "Videos", "audio" to "Audio")
-    var sub by remember { mutableIntStateOf(0) }
     Column(Modifier.fillMaxSize()) {
-        TabRow(selectedTabIndex = sub) {
-            subTabs.forEachIndexed { i, (_, label) -> Tab(selected = sub == i, onClick = { sub = i }, text = { Text(label) }) }
+        TabRow(selectedTabIndex = sub.coerceIn(0, 2)) {
+            subTabs.forEachIndexed { i, (_, label) -> Tab(selected = sub == i, onClick = { onSub(i) }, text = { Text(label) }) }
         }
-        when (val kind = subTabs[sub].first) {
+        when (subTabs[sub.coerceIn(0, 2)].first) {
             "audio" -> AudioList(token, key, uid)
-            else -> MediaGrid(token, key, uid, kind)
+            else -> MediaGrid(token, key, uid, subTabs[sub.coerceIn(0, 2)].first, onOpen)
         }
     }
 }
 
 @Composable
-private fun MediaGrid(token: String, key: ByteArray, uid: String?, kind: String) {
+private fun MediaGrid(token: String, key: ByteArray, uid: String?, kind: String, onOpen: (List<VaultApi.VFile>, Int) -> Unit) {
     var files by remember(kind, uid) { mutableStateOf<List<VaultApi.VFile>>(emptyList()) }
     var next by remember(kind, uid) { mutableIntStateOf(0) }
     var loading by remember(kind, uid) { mutableStateOf(true) }
-    var viewer by remember(kind, uid) { mutableIntStateOf(-1) }
-
     LaunchedEffect(kind, uid) {
         loading = true
         try { val (f, n) = VaultApi.list(token, kind, 0, uid); files = f; next = n } catch (_: Exception) {}
@@ -291,11 +320,10 @@ private fun MediaGrid(token: String, key: ByteArray, uid: String?, kind: String)
     }
     if (loading && files.isEmpty()) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }; return }
     if (files.isEmpty()) { CenterMsg("No ${kind}s yet."); return }
-
     LazyVerticalGrid(columns = GridCells.Fixed(3), modifier = Modifier.fillMaxSize(),
         horizontalArrangement = Arrangement.spacedBy(2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         itemsIndexed(files) { idx, f ->
-            Box(Modifier.aspectRatio(1f).background(Color(0xFF1C1C28)).clickable { viewer = idx }, contentAlignment = Alignment.Center) {
+            Box(Modifier.aspectRatio(1f).background(Color(0xFF1C1C28)).clickable { onOpen(files, idx) }, contentAlignment = Alignment.Center) {
                 if (kind == "photo") Thumb(token, key, f)
                 else Icon(Icons.Default.PlayCircle, null, tint = Color.White.copy(alpha = 0.9f), modifier = Modifier.size(42.dp))
             }
@@ -304,7 +332,6 @@ private fun MediaGrid(token: String, key: ByteArray, uid: String?, kind: String)
             }
         }
     }
-    if (viewer >= 0) MediaViewer(token, key, files, viewer) { viewer = -1 }
 }
 
 @Composable
@@ -327,8 +354,7 @@ private fun MediaViewer(token: String, key: ByteArray, files: List<VaultApi.VFil
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         HorizontalPager(state = pager, modifier = Modifier.fillMaxSize()) { page ->
             val f = files[page]
-            if (f.kind == "video") VideoPage(token, key, f)
-            else ImagePage(token, key, f)
+            if (f.kind == "video") VideoPage(token, key, f) else ImagePage(token, key, f)
         }
         IconButton(onClick = onClose, modifier = Modifier.align(Alignment.TopStart).padding(8.dp)) {
             Icon(Icons.Default.Close, null, tint = Color.White)
@@ -342,10 +368,7 @@ private fun MediaViewer(token: String, key: ByteArray, files: List<VaultApi.VFil
 private fun ImagePage(token: String, key: ByteArray, f: VaultApi.VFile) {
     var img by remember(f.id) { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
     var failed by remember(f.id) { mutableStateOf(false) }
-    LaunchedEffect(f.id) {
-        val b = decodeBitmap(token, key, f.id, 2048)
-        if (b == null) failed = true else img = b
-    }
+    LaunchedEffect(f.id) { val b = decodeBitmap(token, key, f.id, 2048); if (b == null) failed = true else img = b }
     val i = img
     when {
         failed -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Couldn't open image", color = Color.White) }
@@ -372,10 +395,7 @@ private fun VideoPage(token: String, key: ByteArray, f: VaultApi.VFile) {
     val ctx = LocalContext.current
     var path by remember(f.id) { mutableStateOf<String?>(null) }
     var failed by remember(f.id) { mutableStateOf(false) }
-    LaunchedEffect(f.id) {
-        val file = decryptToFile(ctx, token, key, f)
-        if (file == null) failed = true else path = file.absolutePath
-    }
+    LaunchedEffect(f.id) { val file = decryptToFile(ctx, token, key, f); if (file == null) failed = true else path = file.absolutePath }
     val p = path
     when {
         failed -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Couldn't open video", color = Color.White) }
@@ -399,7 +419,6 @@ private fun AudioList(token: String, key: ByteArray, uid: String?) {
     var playingId by remember { mutableStateOf(-1L) }
     val player = remember { MediaPlayer() }
     DisposableEffect(Unit) { onDispose { runCatching { player.release() } } }
-
     LaunchedEffect(uid) {
         loading = true
         try { files = VaultApi.list(token, "audio", 0, uid).first } catch (_: Exception) {}
@@ -476,20 +495,20 @@ private suspend fun openDoc(ctx: android.content.Context, token: String, key: By
 /* ------------------------------ Chats / datasets ------------------------------ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ChatsTab(token: String, key: ByteArray, uid: String?) {
+private fun ChatsTab(token: String, key: ByteArray, uid: String?, sub: Int, onSub: (Int) -> Unit, onThread: (String, String, List<JSONObject>) -> Unit) {
     val subTabs = listOf("sms" to "Messages", "calllog" to "Calls", "contact" to "Contacts",
         "notification" to "Notifs", "calendar" to "Calendar", "apps" to "Apps", "location" to "Location", "device" to "Device")
-    var sub by remember { mutableIntStateOf(0) }
+    val safe = sub.coerceIn(0, subTabs.size - 1)
     Column(Modifier.fillMaxSize()) {
-        ScrollableTabRow(selectedTabIndex = sub, edgePadding = 8.dp) {
-            subTabs.forEachIndexed { i, (_, label) -> Tab(selected = sub == i, onClick = { sub = i }, text = { Text(label) }) }
+        ScrollableTabRow(selectedTabIndex = safe, edgePadding = 8.dp) {
+            subTabs.forEachIndexed { i, (_, label) -> Tab(selected = safe == i, onClick = { onSub(i) }, text = { Text(label) }) }
         }
-        DatasetView(token, key, uid, subTabs[sub].first)
+        DatasetView(token, key, uid, subTabs[safe].first, onThread)
     }
 }
 
 @Composable
-private fun DatasetView(token: String, key: ByteArray, uid: String?, kind: String) {
+private fun DatasetView(token: String, key: ByteArray, uid: String?, kind: String, onThread: (String, String, List<JSONObject>) -> Unit) {
     val ckey = "${uid ?: "me"}|$kind"
     var data by remember(ckey) { mutableStateOf(VCache.datasets[ckey]) }
     var contacts by remember(uid) { mutableStateOf<Map<String, String>>(emptyMap()) }
@@ -516,7 +535,7 @@ private fun DatasetView(token: String, key: ByteArray, uid: String?, kind: Strin
         loading || d == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
         d.length() == 0 -> CenterMsg("Nothing here yet.")
         else -> when (kind) {
-            "sms" -> SmsView(d, contacts)
+            "sms" -> SmsView(d, contacts, onThread)
             "calllog" -> CallLogView(d, contacts)
             "contact" -> ContactsView(d)
             "notification" -> NotifView(d)
@@ -532,48 +551,51 @@ private fun DatasetView(token: String, key: ByteArray, uid: String?, kind: Strin
 private fun JSONArray.objs(): List<JSONObject> = (0 until length()).mapNotNull { optJSONObject(it) }
 
 @Composable
-private fun SmsView(data: JSONArray, contacts: Map<String, String>) {
-    data class Conv(val addr: String, val name: String, val msgs: List<JSONObject>)
-    val convs = remember(data) {
+private fun SmsView(data: JSONArray, contacts: Map<String, String>, onThread: (String, String, List<JSONObject>) -> Unit) {
+    val convs = remember(data, contacts) {
         data.objs().groupBy { it.optString("address", "Unknown") }
-            .map { (a, ms) -> Conv(a, contacts[normNum(a)] ?: a, ms.sortedByDescending { it.optLong("date") }) }
-            .sortedByDescending { it.msgs.firstOrNull()?.optLong("date") ?: 0 }
+            .map { (a, ms) -> Triple(contacts[normNum(a)] ?: a, a, ms.sortedByDescending { it.optLong("date") }) }
+            .sortedByDescending { it.third.firstOrNull()?.optLong("date") ?: 0 }
     }
-    var open by remember { mutableStateOf<Conv?>(null) }
-    val cur = open
-    if (cur != null) {
-        BackHandler { open = null }
-        Column(Modifier.fillMaxSize()) {
-            Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { open = null }) { Icon(Icons.Default.ArrowBack, null) }
-                Text(cur.name, fontWeight = FontWeight.Bold)
-            }
+    LazyColumn(Modifier.fillMaxSize()) {
+        items(convs) { (name, addr, msgs) ->
+            val last = msgs.firstOrNull()
+            RowItem(name, (if (last?.optInt("type") != 1) "You: " else "") + (last?.optString("body") ?: ""),
+                fmtTime(last?.optLong("date") ?: 0)) { onThread(name, addr, msgs) }
             HorizontalDivider()
+        }
+    }
+}
+
+// full-screen chat thread (covers tabs + nav, like a real messaging screen)
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ThreadScreen(title: String, sub: String, msgs: List<JSONObject>, onClose: () -> Unit) {
+    BackHandler { onClose() }
+    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        Column(Modifier.fillMaxSize()) {
+            TopAppBar(
+                title = { Column { Text(title, fontWeight = FontWeight.Bold, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (sub.isNotEmpty() && sub != title) Text(sub, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1) } },
+                navigationIcon = { IconButton(onClick = onClose) { Icon(Icons.Default.ArrowBack, null) } }
+            )
             LazyColumn(Modifier.fillMaxSize().padding(horizontal = 10.dp), reverseLayout = true) {
-                items(cur.msgs) { m ->
+                items(msgs) { m ->
                     val mine = m.optInt("type") != 1
                     Row(Modifier.fillMaxWidth().padding(vertical = 3.dp),
                         horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start) {
                         Surface(color = if (mine) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-                            shape = RoundedCornerShape(14.dp), modifier = Modifier.widthIn(max = 280.dp)) {
-                            Column(Modifier.padding(10.dp)) {
+                            shape = RoundedCornerShape(16.dp), modifier = Modifier.widthIn(max = 300.dp)) {
+                            Column(Modifier.padding(12.dp)) {
                                 Text(m.optString("body"), color = if (mine) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface)
                                 Text(fmtTime(m.optLong("date")), fontSize = 10.sp,
-                                    color = (if (mine) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface).copy(alpha = 0.6f))
+                                    color = (if (mine) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface).copy(alpha = 0.6f),
+                                    modifier = Modifier.align(Alignment.End))
                             }
                         }
                     }
                 }
             }
-        }
-        return
-    }
-    LazyColumn(Modifier.fillMaxSize()) {
-        items(convs) { c ->
-            val last = c.msgs.firstOrNull()
-            RowItem(c.name, (if (last?.optInt("type") != 1) "You: " else "") + (last?.optString("body") ?: ""),
-                fmtTime(last?.optLong("date") ?: 0)) { open = c }
-            HorizontalDivider()
         }
     }
 }
@@ -760,6 +782,7 @@ private fun SearchBox(value: String, hint: String, onChange: (String) -> Unit) {
         singleLine = true, modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp))
 }
 
+private fun shortEmail(e: String): String = if (e.isEmpty()) "Account" else e.substringBefore("@")
 private fun fmtBytes(b: Long): String {
     if (b <= 0) return "0 B"
     val u = arrayOf("B", "KB", "MB", "GB", "TB"); var v = b.toDouble(); var i = 0
