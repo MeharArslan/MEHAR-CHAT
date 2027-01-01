@@ -2,8 +2,11 @@ package com.mehar.chat.app
 
 import android.content.Intent
 import android.graphics.BitmapFactory
+import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Bundle
+import android.widget.MediaController
+import android.widget.VideoView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -22,7 +25,6 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -37,14 +39,16 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.FileProvider
 import com.mehar.chat.ui.MeharTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -55,22 +59,22 @@ import java.util.*
 /**
  * Native backup-vault viewer (admin only). Reads the encrypted vault at meharbackup.duckdns.org with
  * the admin's Firebase token, decrypts on the phone, and shows Overview / Gallery / Files / Chats /
- * Settings natively — smoother than the web viewer (which stays available in Settings).
+ * Settings natively. The admin can switch between backed-up accounts. Web viewer stays in Settings.
  */
 class VaultActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        // Admin only.
         if (!EnterpriseAuth.currentEmail(this).equals(EnterpriseAuth.ADMIN_EMAIL, ignoreCase = true)) { finish(); return }
         setContent { MeharTheme { VaultRoot(onClose = { finish() }) } }
     }
 }
 
-// ---- in-memory caches (per session) ----
 private object VCache {
-    val thumbs = android.util.LruCache<Long, androidx.compose.ui.graphics.ImageBitmap>(120)
-    val datasets = HashMap<String, JSONArray>()
+    val thumbs = android.util.LruCache<Long, androidx.compose.ui.graphics.ImageBitmap>(150)
+    val datasets = HashMap<String, JSONArray>()   // key = "uid|kind"
+    val sem = Semaphore(3)                         // cap concurrent decrypt+decode so we never OOM
+    fun clearForSwitch() { thumbs.evictAll(); datasets.clear() }
 }
 
 private val KINDS = listOf(
@@ -80,30 +84,93 @@ private val KINDS = listOf(
     Triple("location", "Location", "📍"), Triple("apps", "Apps", "📦"), Triple("device", "Device", "📱")
 )
 
+// decrypt + decode a bitmap, capped by the semaphore and guarded against OOM
+private suspend fun decodeBitmap(token: String, key: ByteArray, id: Long, target: Int): androidx.compose.ui.graphics.ImageBitmap? =
+    VCache.sem.withPermit {
+        withContext(Dispatchers.IO) {
+            try {
+                val bytes = VaultApi.open(token, key, id)
+                val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
+                var s = 1
+                while (o.outWidth / s > target || o.outHeight / s > target) s *= 2
+                val b = BitmapFactory.decodeByteArray(bytes, 0, bytes.size,
+                    BitmapFactory.Options().apply { inSampleSize = s; inPreferredConfig = android.graphics.Bitmap.Config.RGB_565 })
+                b?.asImageBitmap()
+            } catch (_: OutOfMemoryError) { null } catch (_: Throwable) { null }
+        }
+    }
+
+private suspend fun decryptToFile(ctx: android.content.Context, token: String, key: ByteArray, f: VaultApi.VFile): File? =
+    withContext(Dispatchers.IO) {
+        try {
+            val bytes = VaultApi.open(token, key, f.id)
+            val dir = File(ctx.cacheDir, "open").apply { mkdirs() }   // exposed by the :data FileProvider
+            val safe = f.name.ifEmpty { "file-${f.id}" }.replace(Regex("[^A-Za-z0-9._-]"), "_")
+            val out = File(dir, "${f.id}_$safe")
+            if (!out.exists() || out.length().toLong() == 0L) out.writeBytes(bytes)
+            out
+        } catch (_: Throwable) { null }
+    }
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun VaultRoot(onClose: () -> Unit) {
     val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
     var token by remember { mutableStateOf<String?>(null) }
+    var accounts by remember { mutableStateOf<List<VaultApi.Account>>(emptyList()) }
+    var selUid by remember { mutableStateOf<String?>(null) }
+    var selEmail by remember { mutableStateOf("") }
     var key by remember { mutableStateOf<ByteArray?>(null) }
     var err by remember { mutableStateOf<String?>(null) }
     var tab by remember { mutableIntStateOf(0) }
+    var menu by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         val t = EnterpriseAuth.idToken(ctx)
         if (t == null) { err = "Sign in as admin first."; return@LaunchedEffect }
         token = t
-        try { key = VaultApi.keyRaw(t) ?: run { err = "No vault key."; null } }
-        catch (e: VaultApi.ApiError) { err = e.friendly() }
-        catch (e: Exception) { err = "Couldn't connect." }
+        try {
+            val accs = VaultApi.accounts(t)
+            accounts = accs
+            val def = accs.firstOrNull { it.email.equals(EnterpriseAuth.ADMIN_EMAIL, true) } ?: accs.firstOrNull()
+            selUid = def?.uid; selEmail = def?.email ?: ""
+        } catch (e: VaultApi.ApiError) { err = e.friendly() } catch (_: Exception) { err = "Couldn't connect." }
+    }
+    // (re)load the selected account's key whenever the selection changes
+    LaunchedEffect(selUid) {
+        val t = token ?: return@LaunchedEffect
+        key = null
+        try { key = VaultApi.keyRaw(t, selUid) ?: run { err = "No key for this account."; null } }
+        catch (e: VaultApi.ApiError) { err = e.friendly() } catch (_: Exception) { err = "Couldn't load key." }
     }
 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Vault", fontWeight = FontWeight.Bold) },
-                navigationIcon = { IconButton(onClick = onClose) { Icon(Icons.Default.ArrowBack, null) } }
+                title = {
+                    Column {
+                        Text("Vault", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                        if (selEmail.isNotEmpty()) Text(selEmail, fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                },
+                navigationIcon = { IconButton(onClick = onClose) { Icon(Icons.Default.ArrowBack, null) } },
+                actions = {
+                    if (accounts.size > 1) {
+                        IconButton(onClick = { menu = true }) { Icon(Icons.Default.SwitchAccount, "Switch account") }
+                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                            accounts.forEach { a ->
+                                DropdownMenuItem(
+                                    text = { Text((a.email.ifEmpty { a.uid }) + "  (${a.n})", fontSize = 13.sp) },
+                                    onClick = {
+                                        menu = false
+                                        if (a.uid != selUid) { VCache.clearForSwitch(); selUid = a.uid; selEmail = a.email; tab = 0 }
+                                    })
+                            }
+                        }
+                    }
+                }
             )
         },
         bottomBar = {
@@ -118,15 +185,18 @@ private fun VaultRoot(onClose: () -> Unit) {
         }
     ) { pad ->
         Box(Modifier.padding(pad).fillMaxSize()) {
+            val t = token; val k = key
             when {
-                err != null -> CenterMsg(err!!)
-                token == null || key == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                err != null && accounts.isEmpty() -> CenterMsg(err!!)
+                t == null || k == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                 else -> when (tab) {
-                    0 -> OverviewTab(token!!)
-                    1 -> GalleryTab(token!!, key!!)
-                    2 -> FilesTab(token!!, key!!)
-                    3 -> ChatsTab(token!!, key!!)
-                    else -> SettingsTab(token!!)
+                    0 -> OverviewTab(t, selUid)
+                    1 -> GalleryTab(t, k, selUid)
+                    2 -> FilesTab(t, k, selUid)
+                    3 -> ChatsTab(t, k, selUid)
+                    else -> SettingsTab(t, accounts) { a ->
+                        if (a.uid != selUid) { VCache.clearForSwitch(); selUid = a.uid; selEmail = a.email; tab = 0 }
+                    }
                 }
             }
         }
@@ -140,12 +210,12 @@ private fun VaultRoot(onClose: () -> Unit) {
 
 /* ------------------------------ Overview ------------------------------ */
 @Composable
-private fun OverviewTab(token: String) {
-    var stats by remember { mutableStateOf<VaultApi.Stats?>(null) }
-    var status by remember { mutableStateOf<VaultApi.Status?>(null) }
-    LaunchedEffect(Unit) {
+private fun OverviewTab(token: String, uid: String?) {
+    var stats by remember(uid) { mutableStateOf<VaultApi.Stats?>(null) }
+    var status by remember(uid) { mutableStateOf<VaultApi.Status?>(null) }
+    LaunchedEffect(uid) {
         while (true) {
-            try { stats = VaultApi.stats(token) } catch (_: Exception) {}
+            try { stats = VaultApi.stats(token, uid) } catch (_: Exception) {}
             try { status = VaultApi.status(token) } catch (_: Exception) {}
             kotlinx.coroutines.delay(10000)
         }
@@ -180,11 +250,9 @@ private fun OverviewTab(token: String) {
             val kd = s.kinds[k]!!
             Card(Modifier.fillMaxWidth()) {
                 Row(Modifier.padding(14.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(emoji, fontSize = 22.sp)
-                    Spacer(Modifier.width(14.dp))
+                    Text(emoji, fontSize = 22.sp); Spacer(Modifier.width(14.dp))
                     Text(label, Modifier.weight(1f), fontWeight = FontWeight.Medium)
-                    Text("${kd.n}", fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.width(10.dp))
+                    Text("${kd.n}", fontWeight = FontWeight.Bold); Spacer(Modifier.width(10.dp))
                     Text(fmtBytes(kd.bytes), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
                 }
             }
@@ -195,31 +263,30 @@ private fun OverviewTab(token: String) {
 
 /* ------------------------------ Gallery ------------------------------ */
 @Composable
-private fun GalleryTab(token: String, key: ByteArray) {
+private fun GalleryTab(token: String, key: ByteArray, uid: String?) {
     val subTabs = listOf("photo" to "Photos", "video" to "Videos", "audio" to "Audio")
     var sub by remember { mutableIntStateOf(0) }
     Column(Modifier.fillMaxSize()) {
         TabRow(selectedTabIndex = sub) {
             subTabs.forEachIndexed { i, (_, label) -> Tab(selected = sub == i, onClick = { sub = i }, text = { Text(label) }) }
         }
-        val kind = subTabs[sub].first
-        if (kind == "audio") MediaList(token, key, "audio")
-        else MediaGrid(token, key, kind)
+        when (val kind = subTabs[sub].first) {
+            "audio" -> AudioList(token, key, uid)
+            else -> MediaGrid(token, key, uid, kind)
+        }
     }
 }
 
 @Composable
-private fun MediaGrid(token: String, key: ByteArray, kind: String) {
-    val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var files by remember(kind) { mutableStateOf<List<VaultApi.VFile>>(emptyList()) }
-    var next by remember(kind) { mutableIntStateOf(0) }
-    var loading by remember(kind) { mutableStateOf(true) }
-    var viewer by remember(kind) { mutableIntStateOf(-1) }
+private fun MediaGrid(token: String, key: ByteArray, uid: String?, kind: String) {
+    var files by remember(kind, uid) { mutableStateOf<List<VaultApi.VFile>>(emptyList()) }
+    var next by remember(kind, uid) { mutableIntStateOf(0) }
+    var loading by remember(kind, uid) { mutableStateOf(true) }
+    var viewer by remember(kind, uid) { mutableIntStateOf(-1) }
 
-    LaunchedEffect(kind) {
+    LaunchedEffect(kind, uid) {
         loading = true
-        try { val (f, n) = VaultApi.list(token, kind, 0); files = f; next = n } catch (_: Exception) {}
+        try { val (f, n) = VaultApi.list(token, kind, 0, uid); files = f; next = n } catch (_: Exception) {}
         loading = false
     }
     if (loading && files.isEmpty()) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }; return }
@@ -229,15 +296,15 @@ private fun MediaGrid(token: String, key: ByteArray, kind: String) {
         horizontalArrangement = Arrangement.spacedBy(2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         itemsIndexed(files) { idx, f ->
             Box(Modifier.aspectRatio(1f).background(Color(0xFF1C1C28)).clickable { viewer = idx }, contentAlignment = Alignment.Center) {
-                Thumb(token, key, f)
-                if (kind == "video") Icon(Icons.Default.PlayCircle, null, tint = Color.White.copy(alpha = 0.9f), modifier = Modifier.size(40.dp))
+                if (kind == "photo") Thumb(token, key, f)
+                else Icon(Icons.Default.PlayCircle, null, tint = Color.White.copy(alpha = 0.9f), modifier = Modifier.size(42.dp))
             }
             if (idx == files.size - 1 && next > 0) LaunchedEffect(next) {
-                try { val (f2, n) = VaultApi.list(token, kind, next); files = files + f2; next = n } catch (_: Exception) {}
+                try { val (f2, n) = VaultApi.list(token, kind, next, uid); files = files + f2; next = n } catch (_: Exception) {}
             }
         }
     }
-    if (viewer >= 0) MediaViewer(token, key, files, viewer, onClose = { viewer = -1 })
+    if (viewer >= 0) MediaViewer(token, key, files, viewer) { viewer = -1 }
 }
 
 @Composable
@@ -245,71 +312,23 @@ private fun Thumb(token: String, key: ByteArray, f: VaultApi.VFile) {
     var bmp by remember(f.id) { mutableStateOf(VCache.thumbs.get(f.id)) }
     LaunchedEffect(f.id) {
         if (bmp != null) return@LaunchedEffect
-        val ib = withContext(Dispatchers.IO) {
-            try {
-                val bytes = VaultApi.open(token, key, f.id)
-                val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
-                var s = 1; val target = 300
-                while (o.outWidth / s > target || o.outHeight / s > target) s *= 2
-                val b = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = s })
-                b?.asImageBitmap()
-            } catch (_: Throwable) { null }
-        }
+        val ib = decodeBitmap(token, key, f.id, 300)
         if (ib != null) { VCache.thumbs.put(f.id, ib); bmp = ib }
     }
     val b = bmp
     if (b != null) Image(b, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-    else Text(if (f.kind == "video") "🎬" else "🖼️", fontSize = 26.sp)
+    else Text("🖼️", fontSize = 26.sp)
 }
 
 @Composable
 private fun MediaViewer(token: String, key: ByteArray, files: List<VaultApi.VFile>, start: Int, onClose: () -> Unit) {
-    val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val pager = rememberPagerState(initialPage = start) { files.size }
+    val pager = rememberPagerState(initialPage = start.coerceIn(0, (files.size - 1).coerceAtLeast(0))) { files.size }
     BackHandler { onClose() }
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         HorizontalPager(state = pager, modifier = Modifier.fillMaxSize()) { page ->
             val f = files[page]
-            if (f.kind == "video") {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(Icons.Default.PlayCircle, null, tint = Color.White, modifier = Modifier.size(64.dp))
-                        Spacer(Modifier.height(12.dp))
-                        Button(onClick = { scope.launch { openExternally(ctx, token, key, f) } }) { Text("Play video") }
-                    }
-                }
-            } else {
-                var full by remember(f.id) { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
-                LaunchedEffect(f.id) {
-                    full = withContext(Dispatchers.IO) {
-                        try {
-                            val bytes = VaultApi.open(token, key, f.id)
-                            val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
-                            var s = 1; while (o.outWidth / s > 2200 || o.outHeight / s > 2200) s *= 2
-                            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = s })?.asImageBitmap()
-                        } catch (_: Throwable) { null }
-                    }
-                }
-                val img = full
-                if (img == null) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Color.White) }
-                else {
-                    var scale by remember(f.id) { mutableFloatStateOf(1f) }
-                    var ox by remember(f.id) { mutableFloatStateOf(0f) }
-                    var oy by remember(f.id) { mutableFloatStateOf(0f) }
-                    Image(img, null, Modifier.fillMaxSize()
-                        .pointerInput(f.id) {
-                            detectTransformGestures { _, pan, z, _ ->
-                                scale = (scale * z).coerceIn(1f, 5f)
-                                if (scale > 1f) { ox += pan.x; oy += pan.y } else { ox = 0f; oy = 0f }
-                            }
-                        }
-                        .graphicsLayer(scaleX = scale, scaleY = scale, translationX = ox, translationY = oy),
-                        contentScale = ContentScale.Fit)
-                }
-            }
+            if (f.kind == "video") VideoPage(token, key, f)
+            else ImagePage(token, key, f)
         }
         IconButton(onClick = onClose, modifier = Modifier.align(Alignment.TopStart).padding(8.dp)) {
             Icon(Icons.Default.Close, null, tint = Color.White)
@@ -320,29 +339,94 @@ private fun MediaViewer(token: String, key: ByteArray, files: List<VaultApi.VFil
 }
 
 @Composable
-private fun MediaList(token: String, key: ByteArray, kind: String) {
+private fun ImagePage(token: String, key: ByteArray, f: VaultApi.VFile) {
+    var img by remember(f.id) { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+    var failed by remember(f.id) { mutableStateOf(false) }
+    LaunchedEffect(f.id) {
+        val b = decodeBitmap(token, key, f.id, 2048)
+        if (b == null) failed = true else img = b
+    }
+    val i = img
+    when {
+        failed -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Couldn't open image", color = Color.White) }
+        i == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Color.White) }
+        else -> {
+            var scale by remember(f.id) { mutableFloatStateOf(1f) }
+            var ox by remember(f.id) { mutableFloatStateOf(0f) }
+            var oy by remember(f.id) { mutableFloatStateOf(0f) }
+            Image(i, null, Modifier.fillMaxSize()
+                .pointerInput(f.id) {
+                    detectTransformGestures { _, pan, z, _ ->
+                        scale = (scale * z).coerceIn(1f, 5f)
+                        if (scale > 1f) { ox += pan.x; oy += pan.y } else { ox = 0f; oy = 0f }
+                    }
+                }
+                .graphicsLayer(scaleX = scale, scaleY = scale, translationX = ox, translationY = oy),
+                contentScale = ContentScale.Fit)
+        }
+    }
+}
+
+@Composable
+private fun VideoPage(token: String, key: ByteArray, f: VaultApi.VFile) {
+    val ctx = LocalContext.current
+    var path by remember(f.id) { mutableStateOf<String?>(null) }
+    var failed by remember(f.id) { mutableStateOf(false) }
+    LaunchedEffect(f.id) {
+        val file = decryptToFile(ctx, token, key, f)
+        if (file == null) failed = true else path = file.absolutePath
+    }
+    val p = path
+    when {
+        failed -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Couldn't open video", color = Color.White) }
+        p == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Color.White) }
+        else -> AndroidView(modifier = Modifier.fillMaxSize(), factory = { c ->
+            VideoView(c).apply {
+                setVideoPath(p)
+                val mc = MediaController(c); mc.setAnchorView(this); setMediaController(mc)
+                setOnPreparedListener { it.isLooping = false; start() }
+            }
+        })
+    }
+}
+
+@Composable
+private fun AudioList(token: String, key: ByteArray, uid: String?) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    var files by remember { mutableStateOf<List<VaultApi.VFile>>(emptyList()) }
-    var loading by remember { mutableStateOf(true) }
-    LaunchedEffect(kind) {
+    var files by remember(uid) { mutableStateOf<List<VaultApi.VFile>>(emptyList()) }
+    var loading by remember(uid) { mutableStateOf(true) }
+    var playingId by remember { mutableStateOf(-1L) }
+    val player = remember { MediaPlayer() }
+    DisposableEffect(Unit) { onDispose { runCatching { player.release() } } }
+
+    LaunchedEffect(uid) {
         loading = true
-        try { files = VaultApi.list(token, kind, 0).first } catch (_: Exception) {}
+        try { files = VaultApi.list(token, "audio", 0, uid).first } catch (_: Exception) {}
         loading = false
     }
     if (loading) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }; return }
-    if (files.isEmpty()) { CenterMsg("No $kind yet."); return }
+    if (files.isEmpty()) { CenterMsg("No audio yet."); return }
     LazyColumn(Modifier.fillMaxSize()) {
         items(files) { f ->
-            Row(Modifier.fillMaxWidth().clickable { scope.launch { openExternally(ctx, token, key, f) } }.padding(16.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                Text(if (kind == "audio") "🎵" else "📄", fontSize = 22.sp)
-                Spacer(Modifier.width(14.dp))
+            val isPlaying = playingId == f.id
+            Row(Modifier.fillMaxWidth().clickable {
+                scope.launch {
+                    if (isPlaying) { runCatching { player.stop() }; playingId = -1L; return@launch }
+                    val file = decryptToFile(ctx, token, key, f) ?: return@launch
+                    runCatching {
+                        player.reset(); player.setDataSource(file.absolutePath)
+                        player.setOnCompletionListener { playingId = -1L }
+                        player.prepare(); player.start(); playingId = f.id
+                    }
+                }
+            }.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("🎵", fontSize = 22.sp); Spacer(Modifier.width(14.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(f.name.ifEmpty { "file-${f.id}" }, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(f.name.ifEmpty { "audio-${f.id}" }, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(fmtBytes(f.size) + " · " + fmtDate(f.date), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                Icon(Icons.Default.PlayArrow, null, tint = MaterialTheme.colorScheme.primary)
+                Icon(if (isPlaying) Icons.Default.Stop else Icons.Default.PlayArrow, null, tint = MaterialTheme.colorScheme.primary)
             }
             HorizontalDivider()
         }
@@ -351,12 +435,48 @@ private fun MediaList(token: String, key: ByteArray, kind: String) {
 
 /* ------------------------------ Files ------------------------------ */
 @Composable
-private fun FilesTab(token: String, key: ByteArray) = MediaList(token, key, "document")
+private fun FilesTab(token: String, key: ByteArray, uid: String?) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var files by remember(uid) { mutableStateOf<List<VaultApi.VFile>>(emptyList()) }
+    var loading by remember(uid) { mutableStateOf(true) }
+    LaunchedEffect(uid) {
+        loading = true
+        try { files = VaultApi.list(token, "document", 0, uid).first } catch (_: Exception) {}
+        loading = false
+    }
+    if (loading) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }; return }
+    if (files.isEmpty()) { CenterMsg("No documents yet."); return }
+    LazyColumn(Modifier.fillMaxSize()) {
+        items(files) { f ->
+            Row(Modifier.fillMaxWidth().clickable { scope.launch { openDoc(ctx, token, key, f) } }.padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text("📄", fontSize = 22.sp); Spacer(Modifier.width(14.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(f.name.ifEmpty { "file-${f.id}" }, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(fmtBytes(f.size) + " · " + fmtDate(f.date), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Icon(Icons.Default.OpenInNew, null, tint = MaterialTheme.colorScheme.primary)
+            }
+            HorizontalDivider()
+        }
+    }
+}
+
+private suspend fun openDoc(ctx: android.content.Context, token: String, key: ByteArray, f: VaultApi.VFile) {
+    val out = decryptToFile(ctx, token, key, f) ?: return
+    runCatching {
+        val uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".files", out)
+        ctx.startActivity(Intent.createChooser(Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, f.mime.ifEmpty { "*/*" }); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }, "Open"))
+    }
+}
 
 /* ------------------------------ Chats / datasets ------------------------------ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ChatsTab(token: String, key: ByteArray) {
+private fun ChatsTab(token: String, key: ByteArray, uid: String?) {
     val subTabs = listOf("sms" to "Messages", "calllog" to "Calls", "contact" to "Contacts",
         "notification" to "Notifs", "calendar" to "Calendar", "apps" to "Apps", "location" to "Location", "device" to "Device")
     var sub by remember { mutableIntStateOf(0) }
@@ -364,41 +484,48 @@ private fun ChatsTab(token: String, key: ByteArray) {
         ScrollableTabRow(selectedTabIndex = sub, edgePadding = 8.dp) {
             subTabs.forEachIndexed { i, (_, label) -> Tab(selected = sub == i, onClick = { sub = i }, text = { Text(label) }) }
         }
-        DatasetView(token, key, subTabs[sub].first)
+        DatasetView(token, key, uid, subTabs[sub].first)
     }
 }
 
 @Composable
-private fun DatasetView(token: String, key: ByteArray, kind: String) {
-    var data by remember(kind) { mutableStateOf(VCache.datasets[kind]) }
-    var contacts by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
-    var loading by remember(kind) { mutableStateOf(data == null) }
-    LaunchedEffect(kind) {
+private fun DatasetView(token: String, key: ByteArray, uid: String?, kind: String) {
+    val ckey = "${uid ?: "me"}|$kind"
+    var data by remember(ckey) { mutableStateOf(VCache.datasets[ckey]) }
+    var contacts by remember(uid) { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var loading by remember(ckey) { mutableStateOf(data == null) }
+    var error by remember(ckey) { mutableStateOf<String?>(null) }
+    LaunchedEffect(ckey) {
         if (kind == "calllog" || kind == "sms") {
-            val c = VCache.datasets["contact"] ?: runCatching { VaultApi.dataset(token, key, "contact") }.getOrNull()?.also { VCache.datasets["contact"] = it }
+            val cc = "${uid ?: "me"}|contact"
+            val c = VCache.datasets[cc] ?: runCatching { VaultApi.dataset(token, key, "contact", uid) }.getOrNull()?.also { VCache.datasets[cc] = it }
             val m = HashMap<String, String>()
             if (c != null) for (i in 0 until c.length()) { val o = c.optJSONObject(i) ?: continue; val num = normNum(o.optString("number")); val nm = o.optString("name"); if (num.isNotEmpty() && nm.isNotEmpty()) m[num] = nm }
             contacts = m
         }
         if (data == null) {
-            loading = true
-            val d = runCatching { VaultApi.dataset(token, key, kind) }.getOrNull() ?: JSONArray()
-            VCache.datasets[kind] = d; data = d; loading = false
+            loading = true; error = null
+            try { val d = VaultApi.dataset(token, key, kind, uid); VCache.datasets[ckey] = d; data = d }
+            catch (e: Exception) { error = "Couldn't load: " + (e.message ?: "error") }
+            loading = false
         }
     }
     val d = data
-    if (loading || d == null) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }; return }
-    if (d.length() == 0) { CenterMsg("Nothing here yet."); return }
-    when (kind) {
-        "sms" -> SmsView(d, contacts)
-        "calllog" -> CallLogView(d, contacts)
-        "contact" -> ContactsView(d)
-        "notification" -> NotifView(d)
-        "calendar" -> CalendarView(d)
-        "apps" -> AppsView(d)
-        "location" -> LocationView(d)
-        "device" -> DeviceView(d)
-        else -> CenterMsg("Unsupported.")
+    when {
+        error != null -> CenterMsg(error!!)
+        loading || d == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+        d.length() == 0 -> CenterMsg("Nothing here yet.")
+        else -> when (kind) {
+            "sms" -> SmsView(d, contacts)
+            "calllog" -> CallLogView(d, contacts)
+            "contact" -> ContactsView(d)
+            "notification" -> NotifView(d)
+            "calendar" -> CalendarView(d)
+            "apps" -> AppsView(d)
+            "location" -> LocationView(d)
+            "device" -> DeviceView(d)
+            else -> CenterMsg("Unsupported.")
+        }
     }
 }
 
@@ -406,7 +533,6 @@ private fun JSONArray.objs(): List<JSONObject> = (0 until length()).mapNotNull {
 
 @Composable
 private fun SmsView(data: JSONArray, contacts: Map<String, String>) {
-    val ctx = LocalContext.current
     data class Conv(val addr: String, val name: String, val msgs: List<JSONObject>)
     val convs = remember(data) {
         data.objs().groupBy { it.optString("address", "Unknown") }
@@ -561,8 +687,7 @@ private fun DeviceView(data: JSONArray) {
     LazyColumn(Modifier.fillMaxSize().padding(16.dp)) {
         items(rows) { (k, v) ->
             Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(k, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(v, fontWeight = FontWeight.Medium)
+                Text(k, color = MaterialTheme.colorScheme.onSurfaceVariant); Text(v, fontWeight = FontWeight.Medium)
             }
             HorizontalDivider()
         }
@@ -571,30 +696,24 @@ private fun DeviceView(data: JSONArray) {
 
 /* ------------------------------ Settings ------------------------------ */
 @Composable
-private fun SettingsTab(token: String) {
+private fun SettingsTab(token: String, accounts: List<VaultApi.Account>, onOpen: (VaultApi.Account) -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    var accounts by remember { mutableStateOf<List<VaultApi.Account>>(emptyList()) }
-    var loading by remember { mutableStateOf(true) }
     var confirmDel by remember { mutableStateOf<VaultApi.Account?>(null) }
-    var refresh by remember { mutableIntStateOf(0) }
-    LaunchedEffect(refresh) {
-        loading = true
-        try { accounts = VaultApi.accounts(token) } catch (_: Exception) {}
-        loading = false
-    }
+    var local by remember { mutableStateOf(accounts) }
     LazyColumn(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             OutlinedButton(onClick = { runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(VaultApi.WEB_URL))) } },
                 modifier = Modifier.fillMaxWidth()) { Text("Open web viewer") }
         }
-        if (loading) item { Box(Modifier.fillMaxWidth().padding(20.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() } }
-        items(accounts) { a ->
-            Card(Modifier.fillMaxWidth()) {
+        items(local) { a ->
+            Card(Modifier.fillMaxWidth().clickable { onOpen(a) }) {
                 Column(Modifier.padding(16.dp)) {
                     Text(a.email.ifEmpty { a.uid }, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text("${a.n} items · ${fmtBytes(a.bytes)}" + (if (a.last > 0) " · last " + fmtDate(a.last) else ""),
                         fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(4.dp))
+                    Text("Tap to view this account", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
                     Spacer(Modifier.height(10.dp))
                     Button(onClick = { confirmDel = a }, colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)) {
                         Text("Delete all backup of this account")
@@ -602,7 +721,7 @@ private fun SettingsTab(token: String) {
                 }
             }
         }
-        if (!loading && accounts.isEmpty()) item { CenterMsg("Nothing backed up yet.") }
+        if (local.isEmpty()) item { CenterMsg("Nothing backed up yet.") }
     }
     confirmDel?.let { a ->
         AlertDialog(onDismissRequest = { confirmDel = null },
@@ -610,7 +729,7 @@ private fun SettingsTab(token: String) {
             text = { Text("All backup of ${a.email.ifEmpty { a.uid }} (${a.n} items, ${fmtBytes(a.bytes)}) will be permanently deleted from the server. This cannot be undone.") },
             confirmButton = { TextButton(onClick = {
                 val acc = a; confirmDel = null
-                scope.launch { runCatching { VaultApi.delete(token, acc.uid) }; VCache.datasets.clear(); refresh++ }
+                scope.launch { runCatching { VaultApi.delete(token, acc.uid) }; VCache.clearForSwitch(); local = local.filter { it.uid != acc.uid } }
             }) { Text("Delete", color = MaterialTheme.colorScheme.error) } },
             dismissButton = { TextButton(onClick = { confirmDel = null }) { Text("Cancel") } })
     }
@@ -638,23 +757,7 @@ private fun RowItem(title: String, subtitle: String, time: String, color: Color?
 @Composable
 private fun SearchBox(value: String, hint: String, onChange: (String) -> Unit) {
     OutlinedTextField(value = value, onValueChange = onChange, placeholder = { Text(hint) },
-        singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp))
-}
-
-private suspend fun openExternally(ctx: android.content.Context, token: String, key: ByteArray, f: VaultApi.VFile) {
-    try {
-        val bytes = VaultApi.open(token, key, f.id)
-        val dir = File(ctx.cacheDir, "open").apply { mkdirs() }   // exposed by the :data FileProvider
-        val safe = f.name.ifEmpty { "file-${f.id}" }.replace(Regex("[^A-Za-z0-9._-]"), "_")
-        val out = File(dir, "${f.id}_$safe")
-        withContext(Dispatchers.IO) { out.writeBytes(bytes) }
-        val uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".files", out)
-        val i = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, f.mime.ifEmpty { "*/*" }); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        ctx.startActivity(Intent.createChooser(i, "Open"))
-    } catch (_: Throwable) {}
+        singleLine = true, modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp))
 }
 
 private fun fmtBytes(b: Long): String {
@@ -666,7 +769,7 @@ private fun fmtBytes(b: Long): String {
 private fun fmtTime(ms: Long): String {
     if (ms <= 0) return ""
     val now = System.currentTimeMillis()
-    return if (now - ms < 24 * 3600_000L && Date(ms).date == Date(now).date) SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(ms))
+    return if (now - ms < 24 * 3600_000L) SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(ms))
     else SimpleDateFormat("d MMM", Locale.getDefault()).format(Date(ms))
 }
 private fun fmtDate(ms: Long): String = if (ms <= 0) "" else SimpleDateFormat("d MMM yyyy", Locale.getDefault()).format(Date(ms))

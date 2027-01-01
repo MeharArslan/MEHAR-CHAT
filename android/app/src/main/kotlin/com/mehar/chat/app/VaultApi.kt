@@ -132,10 +132,11 @@ object VaultApi {
         return cipher.doFinal(blob, 12, blob.size - 12)
     }
 
-    /** Decrypt the newest file of a dataset kind (contacts/sms/calllog/…) and parse its JSON array. */
+    /** Decrypt the newest file of a dataset kind (contacts/sms/calllog/…) and parse its JSON array.
+     *  Returns an empty array only when the kind genuinely has no file; decryption/parse errors throw. */
     suspend fun dataset(token: String, key: ByteArray, kind: String, uid: String? = null): JSONArray = withContext(Dispatchers.IO) {
         val (files, _) = list(token, kind, 0, uid)
         val id = files.firstOrNull()?.id ?: return@withContext JSONArray()
-        try { JSONArray(String(decrypt(key, fileBytes(token, id)))) } catch (_: Throwable) { JSONArray() }
+        JSONArray(String(decrypt(key, fileBytes(token, id))))
     }
 }
