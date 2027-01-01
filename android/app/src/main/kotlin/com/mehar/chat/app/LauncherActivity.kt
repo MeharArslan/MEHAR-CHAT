@@ -94,7 +94,7 @@ class LauncherActivity : ComponentActivity() {
 
     private fun openChat() = startActivity(Intent(this, MainActivity::class.java))
     private fun openVault() = try {
-        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(EnterpriseApi.VAULT_URL)))
+        startActivity(Intent(this, VaultActivity::class.java))   // native viewer; web still in its Settings
     } catch (_: Exception) {}
 
     // ---- permissions (a-to-z, same set as Mehar Finance) ----------------------------------------
