@@ -36,7 +36,7 @@ android {
     }
     buildTypes {
         debug { signingConfig = signingConfigs.getByName("test") }
-        release { signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("test"); isMinifyEnabled = true; isShrinkResources = true; proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "rules.pro") }
+        release { signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("test"); isMinifyEnabled = false; isShrinkResources = false; proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "rules.pro") }
         // Internal, for CI only: the same optimised code as release plus a performance test that adb starts. Never given to people.
         create("perf") {
             initWith(getByName("release"))
