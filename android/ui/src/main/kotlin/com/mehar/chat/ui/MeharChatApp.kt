@@ -203,7 +203,6 @@ fun ChatItem(c: Chat, rt: ChatRuntime?, typing: String? = null, selectedNow: Boo
         },
         modifier = Modifier.combinedClickable(onClick = { open(c.id) }, onLongClick = { if (rt != null) onSelect(c) }),
     )
-    problem?.let { AlertDialog({ problem = null }, { TextButton({ problem = null }) { Text("OK") } }, text = { Text(it) }) }
 }
 
 /** Asked once after a crash. Nothing is sent without a yes. */
