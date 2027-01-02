@@ -2,8 +2,11 @@ package com.mehar.chat.app
 
 import android.content.ContentValues
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
+import android.media.PlaybackParams
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -18,8 +21,11 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -30,6 +36,7 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -38,6 +45,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -84,7 +92,6 @@ private val KINDS = listOf(
     Triple("location", "Location", "📍"), Triple("apps", "Apps", "📦"), Triple("device", "Device", "📱")
 )
 
-// tapping a kind on Home jumps to its section: Pair(bottomTabIndex, subTabIndex)
 private fun navFor(kind: String): Pair<Int, Int> = when (kind) {
     "photo" -> 1 to 0; "video" -> 1 to 1; "audio" -> 1 to 2
     "document" -> 2 to 0
@@ -107,8 +114,29 @@ private suspend fun decodeBitmap(token: String, key: ByteArray, id: Long, target
                 var s = 1
                 while (o.outWidth / s > target || o.outHeight / s > target) s *= 2
                 BitmapFactory.decodeByteArray(bytes, 0, bytes.size,
-                    BitmapFactory.Options().apply { inSampleSize = s; inPreferredConfig = android.graphics.Bitmap.Config.RGB_565 })?.asImageBitmap()
+                    BitmapFactory.Options().apply { inSampleSize = s; inPreferredConfig = Bitmap.Config.RGB_565 })?.asImageBitmap()
             } catch (_: OutOfMemoryError) { null } catch (_: Throwable) { null }
+        }
+    }
+
+// A video's first-frame preview. Decrypts to a temp file, grabs a frame, deletes the temp (so we
+// don't fill the cache with full videos just for thumbnails).
+private suspend fun videoThumb(ctx: android.content.Context, token: String, key: ByteArray, f: VaultApi.VFile): androidx.compose.ui.graphics.ImageBitmap? =
+    VCache.sem.withPermit {
+        withContext(Dispatchers.IO) {
+            var tmp: File? = null
+            try {
+                val bytes = VaultApi.open(token, key, f.id)
+                tmp = File.createTempFile("vthumb", ".mp4", ctx.cacheDir).apply { writeBytes(bytes) }
+                val r = MediaMetadataRetriever(); r.setDataSource(tmp.absolutePath)
+                val frame = r.getFrameAtTime(0)
+                r.release()
+                frame?.let { b ->
+                    val max = 300; val sc = maxOf(b.width, b.height)
+                    val out = if (sc > max) Bitmap.createScaledBitmap(b, b.width * max / sc, b.height * max / sc, true) else b
+                    out.asImageBitmap()
+                }
+            } catch (_: Throwable) { null } finally { runCatching { tmp?.delete() } }
         }
     }
 
@@ -157,10 +185,7 @@ private fun VaultRoot(onClose: () -> Unit) {
         catch (e: VaultApi.ApiError) { err = e.friendly() } catch (_: Exception) { err = "Couldn't load key." }
     }
 
-    // Back: close an open viewer/thread first, then go to Home, then leave the vault.
-    BackHandler(enabled = overlay != null || tab != 0) {
-        if (overlay != null) overlay = null else tab = 0
-    }
+    BackHandler(enabled = overlay != null || tab != 0) { if (overlay != null) overlay = null else tab = 0 }
 
     fun switchTo(a: VaultApi.Account) {
         if (a.uid != selUid) { VCache.clearForSwitch(); selUid = a.uid; selEmail = a.email; tab = 0; gSub = 0; cSub = 0; overlay = null }
@@ -183,16 +208,7 @@ private fun VaultRoot(onClose: () -> Unit) {
                     }
                 )
             },
-            bottomBar = {
-                NavigationBar {
-                    val items = listOf("Home" to Icons.Default.Home, "Gallery" to Icons.Default.PhotoLibrary,
-                        "Files" to Icons.Default.Folder, "Chats" to Icons.Default.Chat, "Settings" to Icons.Default.Settings)
-                    items.forEachIndexed { i, (label, icon) ->
-                        NavigationBarItem(selected = tab == i, onClick = { tab = i },
-                            icon = { Icon(icon, null) }, label = { Text(label, fontSize = 11.sp) })
-                    }
-                }
-            }
+            bottomBar = { FloatingNav(tab) { tab = it } }
         ) { pad ->
             Box(Modifier.padding(pad).fillMaxSize()) {
                 val t = token; val k = key
@@ -210,7 +226,6 @@ private fun VaultRoot(onClose: () -> Unit) {
             }
         }
 
-        // full-screen overlays (cover the tabs + bottom nav, like the phone's own gallery/chat)
         val k = key
         when (val ov = overlay) {
             is MediaOv -> if (token != null && k != null) MediaViewer(token!!, k, ov.files, ov.start) { overlay = null }
@@ -235,6 +250,30 @@ private fun VaultRoot(onClose: () -> Unit) {
                 }
             }
             Spacer(Modifier.height(16.dp))
+        }
+    }
+}
+
+@Composable
+private fun FloatingNav(tab: Int, onTab: (Int) -> Unit) {
+    val items = listOf("Home" to Icons.Default.Home, "Gallery" to Icons.Default.PhotoLibrary,
+        "Files" to Icons.Default.Folder, "Chats" to Icons.Default.Chat, "Settings" to Icons.Default.Settings)
+    Box(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)) {
+        Surface(shape = RoundedCornerShape(28.dp), color = MaterialTheme.colorScheme.surfaceVariant,
+            shadowElevation = 10.dp, tonalElevation = 3.dp, modifier = Modifier.fillMaxWidth()) {
+            Row(Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                items.forEachIndexed { i, (label, icon) ->
+                    val sel = tab == i
+                    Column(Modifier.weight(1f).clip(RoundedCornerShape(18.dp)).clickable { onTab(i) }.padding(vertical = 7.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(icon, null, Modifier.size(22.dp), tint = if (sel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(Modifier.height(2.dp))
+                        Text(label, fontSize = 10.sp, fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal,
+                            color = if (sel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
         }
     }
 }
@@ -298,17 +337,24 @@ private fun OverviewTab(token: String, uid: String?, onNav: (String) -> Unit) {
     }
 }
 
-/* ------------------------------ Gallery ------------------------------ */
+/* ------------------------------ Gallery (swipeable sub-tabs) ------------------------------ */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun GalleryTab(token: String, key: ByteArray, uid: String?, sub: Int, onSub: (Int) -> Unit, onOpen: (List<VaultApi.VFile>, Int) -> Unit) {
-    val subTabs = listOf("photo" to "Photos", "video" to "Videos", "audio" to "Audio")
+    val titles = listOf("Photos", "Videos", "Audio")
+    val pager = rememberPagerState(initialPage = sub.coerceIn(0, 2)) { 3 }
+    LaunchedEffect(sub) { if (sub in 0..2 && pager.currentPage != sub) pager.animateScrollToPage(sub) }
+    LaunchedEffect(pager.currentPage, pager.isScrollInProgress) { if (!pager.isScrollInProgress && pager.currentPage != sub) onSub(pager.currentPage) }
     Column(Modifier.fillMaxSize()) {
-        TabRow(selectedTabIndex = sub.coerceIn(0, 2)) {
-            subTabs.forEachIndexed { i, (_, label) -> Tab(selected = sub == i, onClick = { onSub(i) }, text = { Text(label) }) }
+        TabRow(selectedTabIndex = pager.currentPage.coerceIn(0, 2)) {
+            titles.forEachIndexed { i, t -> Tab(selected = pager.currentPage == i, onClick = { onSub(i) }, text = { Text(t) }) }
         }
-        when (subTabs[sub.coerceIn(0, 2)].first) {
-            "audio" -> AudioList(token, key, uid)
-            else -> MediaGrid(token, key, uid, subTabs[sub.coerceIn(0, 2)].first, onOpen)
+        HorizontalPager(state = pager, modifier = Modifier.weight(1f).fillMaxWidth(), beyondViewportPageCount = 0) { page ->
+            when (page) {
+                0 -> MediaGrid(token, key, uid, "photo", onOpen)
+                1 -> MediaGrid(token, key, uid, "video", onOpen)
+                else -> AudioList(token, key, uid)
+            }
         }
     }
 }
@@ -329,8 +375,7 @@ private fun MediaGrid(token: String, key: ByteArray, uid: String?, kind: String,
         horizontalArrangement = Arrangement.spacedBy(2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         itemsIndexed(files) { idx, f ->
             Box(Modifier.aspectRatio(1f).background(Color(0xFF1C1C28)).clickable { onOpen(files, idx) }, contentAlignment = Alignment.Center) {
-                if (kind == "photo") Thumb(token, key, f)
-                else Icon(Icons.Default.PlayCircle, null, tint = Color.White.copy(alpha = 0.9f), modifier = Modifier.size(42.dp))
+                if (kind == "photo") Thumb(token, key, f, false) else { Thumb(token, key, f, true); Icon(Icons.Default.PlayCircle, null, tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(40.dp)) }
             }
             if (idx == files.size - 1 && next > 0) LaunchedEffect(next) {
                 try { val (f2, n) = VaultApi.list(token, kind, next, uid); files = files + f2; next = n } catch (_: Exception) {}
@@ -340,16 +385,17 @@ private fun MediaGrid(token: String, key: ByteArray, uid: String?, kind: String,
 }
 
 @Composable
-private fun Thumb(token: String, key: ByteArray, f: VaultApi.VFile) {
+private fun Thumb(token: String, key: ByteArray, f: VaultApi.VFile, video: Boolean) {
+    val ctx = LocalContext.current
     var bmp by remember(f.id) { mutableStateOf(VCache.thumbs.get(f.id)) }
     LaunchedEffect(f.id) {
         if (bmp != null) return@LaunchedEffect
-        val ib = decodeBitmap(token, key, f.id, 300)
+        val ib = if (video) videoThumb(ctx, token, key, f) else decodeBitmap(token, key, f.id, 300)
         if (ib != null) { VCache.thumbs.put(f.id, ib); bmp = ib }
     }
     val b = bmp
     if (b != null) Image(b, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-    else Text("🖼️", fontSize = 26.sp)
+    else if (!video) Text("🖼️", fontSize = 26.sp)
 }
 
 @Composable
@@ -372,8 +418,7 @@ private fun MediaViewer(token: String, key: ByteArray, files: List<VaultApi.VFil
             val f = files.getOrNull(pager.currentPage) ?: return@IconButton
             saving = true
             scope.launch {
-                val ok = saveToPhone(ctx, token, key, f)
-                saving = false
+                val ok = saveToPhone(ctx, token, key, f); saving = false
                 android.widget.Toast.makeText(ctx, if (ok) "Saved to your phone" else "Couldn't save", android.widget.Toast.LENGTH_SHORT).show()
             }
         }, modifier = Modifier.align(Alignment.TopEnd).padding(8.dp)) {
@@ -398,16 +443,29 @@ private fun ImagePage(token: String, key: ByteArray, f: VaultApi.VFile) {
             var scale by remember(f.id) { mutableFloatStateOf(1f) }
             var ox by remember(f.id) { mutableFloatStateOf(0f) }
             var oy by remember(f.id) { mutableFloatStateOf(0f) }
-            // Zoom/pan gestures run ONLY when zoomed in; at 1x the pager gets the horizontal swipe.
-            val zoomMod = if (scale > 1f) Modifier.pointerInput(f.id) {
-                detectTransformGestures { _, pan, z, _ ->
-                    scale = (scale * z).coerceIn(1f, 5f)
-                    if (scale > 1f) { ox += pan.x; oy += pan.y } else { ox = 0f; oy = 0f }
-                }
-            } else Modifier
             Image(i, null, Modifier.fillMaxSize()
                 .pointerInput(f.id) { detectTapGestures(onDoubleTap = { if (scale > 1f) { scale = 1f; ox = 0f; oy = 0f } else scale = 2.5f }) }
-                .then(zoomMod)
+                .pointerInput(f.id) {
+                    // two-finger pinch zooms from any scale; one finger pans only when zoomed,
+                    // otherwise the gesture is left unconsumed so the pager can swipe between media.
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false)
+                        var run = true
+                        while (run) {
+                            val e = awaitPointerEvent()
+                            val z = e.calculateZoom(); val pan = e.calculatePan()
+                            if (e.changes.size >= 2) {
+                                scale = (scale * z).coerceIn(1f, 5f)
+                                if (scale > 1f) { ox += pan.x; oy += pan.y } else { ox = 0f; oy = 0f }
+                                e.changes.forEach { it.consume() }
+                            } else if (scale > 1f) {
+                                ox += pan.x; oy += pan.y
+                                e.changes.forEach { it.consume() }
+                            }
+                            if (e.changes.none { it.pressed }) run = false
+                        }
+                    }
+                }
                 .graphicsLayer(scaleX = scale, scaleY = scale, translationX = ox, translationY = oy),
                 contentScale = ContentScale.Fit)
         }
@@ -417,18 +475,21 @@ private fun ImagePage(token: String, key: ByteArray, f: VaultApi.VFile) {
 @Composable
 private fun VideoPage(token: String, key: ByteArray, f: VaultApi.VFile) {
     val ctx = LocalContext.current
-    // Show a play button first (so the pager can still be swiped); only load the VideoView
-    // once the user taps play — the VideoView captures touch while playing, which is expected.
     var play by remember(f.id) { mutableStateOf(false) }
     var path by remember(f.id) { mutableStateOf<String?>(null) }
     var failed by remember(f.id) { mutableStateOf(false) }
+    var preview by remember(f.id) { mutableStateOf(VCache.thumbs.get(f.id)) }
+    LaunchedEffect(f.id) { if (preview == null) preview = videoThumb(ctx, token, key, f)?.also { VCache.thumbs.put(f.id, it) } }
     LaunchedEffect(f.id, play) {
         if (play && path == null) { val file = decryptToFile(ctx, token, key, f); if (file == null) failed = true else path = file.absolutePath }
     }
     val p = path
     when {
         !play -> Box(Modifier.fillMaxSize().clickable { play = true }, contentAlignment = Alignment.Center) {
-            Icon(Icons.Default.PlayCircle, "Play", tint = Color.White, modifier = Modifier.size(72.dp))
+            preview?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
+            Box(Modifier.size(72.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.45f)), contentAlignment = Alignment.Center) {
+                Icon(Icons.Default.PlayArrow, "Play", tint = Color.White, modifier = Modifier.size(46.dp))
+            }
         }
         failed -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Couldn't open video", color = Color.White) }
         p == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Color.White) }
@@ -449,6 +510,8 @@ private fun AudioList(token: String, key: ByteArray, uid: String?) {
     var files by remember(uid) { mutableStateOf<List<VaultApi.VFile>>(emptyList()) }
     var loading by remember(uid) { mutableStateOf(true) }
     var playingId by remember { mutableStateOf(-1L) }
+    var speed by remember { mutableFloatStateOf(1f) }
+    val played = remember { mutableStateListOf<Long>() }
     val player = remember { MediaPlayer() }
     DisposableEffect(Unit) { onDispose { runCatching { player.release() } } }
     LaunchedEffect(uid) {
@@ -456,33 +519,50 @@ private fun AudioList(token: String, key: ByteArray, uid: String?) {
         try { files = VaultApi.list(token, "audio", 0, uid).first } catch (_: Exception) {}
         loading = false
     }
+    fun applySpeed() { runCatching { if (player.isPlaying) player.playbackParams = PlaybackParams().setSpeed(speed) } }
     if (loading) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }; return }
     if (files.isEmpty()) { CenterMsg("No audio yet."); return }
-    LazyColumn(Modifier.fillMaxSize()) {
-        items(files) { f ->
-            val isPlaying = playingId == f.id
-            Row(Modifier.fillMaxWidth().clickable {
-                scope.launch {
-                    if (isPlaying) { runCatching { player.stop() }; playingId = -1L; return@launch }
-                    val file = decryptToFile(ctx, token, key, f) ?: return@launch
-                    runCatching {
-                        player.reset(); player.setDataSource(file.absolutePath)
-                        player.setOnCompletionListener { playingId = -1L }
-                        player.prepare(); player.start(); playingId = f.id
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+            Text("Speed", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.width(8.dp))
+            AssistChip(onClick = { speed = when (speed) { 1f -> 1.5f; 1.5f -> 2f; else -> 1f }; applySpeed() },
+                label = { Text(if (speed % 1f == 0f) "${speed.toInt()}x" else "${speed}x", fontWeight = FontWeight.Bold) },
+                leadingIcon = { Icon(Icons.Default.Speed, null, Modifier.size(16.dp)) })
+        }
+        LazyColumn(Modifier.fillMaxSize()) {
+            items(files) { f ->
+                val isPlaying = playingId == f.id
+                val wasPlayed = played.contains(f.id)
+                Row(Modifier.fillMaxWidth()
+                    .background(if (isPlaying) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else Color.Transparent)
+                    .clickable {
+                        scope.launch {
+                            if (isPlaying) { runCatching { player.stop() }; playingId = -1L; return@launch }
+                            val file = decryptToFile(ctx, token, key, f) ?: return@launch
+                            runCatching {
+                                player.reset(); player.setDataSource(file.absolutePath)
+                                player.setOnCompletionListener { playingId = -1L }
+                                player.prepare(); player.start()
+                                player.playbackParams = PlaybackParams().setSpeed(speed)
+                                playingId = f.id; if (!played.contains(f.id)) played.add(f.id)
+                            }
+                        }
+                    }.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("🎵", fontSize = 22.sp); Spacer(Modifier.width(14.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(f.name.ifEmpty { "audio-${f.id}" }, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            color = if (wasPlayed) Color(0xFF22C55E) else MaterialTheme.colorScheme.onSurface)
+                        Text(fmtBytes(f.size) + " · " + fmtDate(f.date), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
+                    IconButton(onClick = { scope.launch { val ok = saveToPhone(ctx, token, key, f); android.widget.Toast.makeText(ctx, if (ok) "Saved" else "Couldn't save", android.widget.Toast.LENGTH_SHORT).show() } }) {
+                        Icon(Icons.Default.Download, "Download", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Icon(if (isPlaying) Icons.Default.Stop else Icons.Default.PlayArrow, null,
+                        tint = if (wasPlayed) Color(0xFF22C55E) else MaterialTheme.colorScheme.primary)
                 }
-            }.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("🎵", fontSize = 22.sp); Spacer(Modifier.width(14.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(f.name.ifEmpty { "audio-${f.id}" }, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(fmtBytes(f.size) + " · " + fmtDate(f.date), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                IconButton(onClick = { scope.launch { val ok = saveToPhone(ctx, token, key, f); android.widget.Toast.makeText(ctx, if (ok) "Saved" else "Couldn't save", android.widget.Toast.LENGTH_SHORT).show() } }) {
-                    Icon(Icons.Default.Download, "Download", tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                Icon(if (isPlaying) Icons.Default.Stop else Icons.Default.PlayArrow, null, tint = MaterialTheme.colorScheme.primary)
+                HorizontalDivider()
             }
-            HorizontalDivider()
         }
     }
 }
@@ -520,7 +600,7 @@ private fun FilesTab(token: String, key: ByteArray, uid: String?) {
     }
 }
 
-/** Save a decrypted vault file into the phone's own gallery / Music / Downloads (folder "MeharVault"). */
+/* ------------------------------ save / open helpers ------------------------------ */
 private suspend fun saveToPhone(ctx: android.content.Context, token: String, key: ByteArray, f: VaultApi.VFile): Boolean =
     withContext(Dispatchers.IO) {
         try {
@@ -543,10 +623,7 @@ private suspend fun saveToPhone(ctx: android.content.Context, token: String, key
                 ctx.contentResolver.openOutputStream(uri)?.use { it.write(bytes) } ?: return@withContext false
                 true
             } else {
-                val base = when (f.kind) {
-                    "photo" -> Environment.DIRECTORY_PICTURES; "video" -> Environment.DIRECTORY_MOVIES
-                    "audio" -> Environment.DIRECTORY_MUSIC; else -> Environment.DIRECTORY_DOWNLOADS
-                }
+                val base = when (f.kind) { "photo" -> Environment.DIRECTORY_PICTURES; "video" -> Environment.DIRECTORY_MOVIES; "audio" -> Environment.DIRECTORY_MUSIC; else -> Environment.DIRECTORY_DOWNLOADS }
                 val dir = File(Environment.getExternalStoragePublicDirectory(base), "MeharVault").apply { mkdirs() }
                 val out = File(dir, name); out.writeBytes(bytes)
                 runCatching { android.media.MediaScannerConnection.scanFile(ctx, arrayOf(out.absolutePath), arrayOf(mime), null) }
@@ -565,18 +642,22 @@ private suspend fun openDoc(ctx: android.content.Context, token: String, key: By
     }
 }
 
-/* ------------------------------ Chats / datasets ------------------------------ */
+/* ------------------------------ Chats / datasets (swipeable sub-tabs) ------------------------------ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ChatsTab(token: String, key: ByteArray, uid: String?, sub: Int, onSub: (Int) -> Unit, onThread: (String, String, List<JSONObject>) -> Unit) {
     val subTabs = listOf("sms" to "Messages", "calllog" to "Calls", "contact" to "Contacts",
         "notification" to "Notifs", "calendar" to "Calendar", "apps" to "Apps", "location" to "Location", "device" to "Device")
-    val safe = sub.coerceIn(0, subTabs.size - 1)
+    val pager = rememberPagerState(initialPage = sub.coerceIn(0, subTabs.size - 1)) { subTabs.size }
+    LaunchedEffect(sub) { if (sub in subTabs.indices && pager.currentPage != sub) pager.animateScrollToPage(sub) }
+    LaunchedEffect(pager.currentPage, pager.isScrollInProgress) { if (!pager.isScrollInProgress && pager.currentPage != sub) onSub(pager.currentPage) }
     Column(Modifier.fillMaxSize()) {
-        ScrollableTabRow(selectedTabIndex = safe, edgePadding = 8.dp) {
-            subTabs.forEachIndexed { i, (_, label) -> Tab(selected = safe == i, onClick = { onSub(i) }, text = { Text(label) }) }
+        ScrollableTabRow(selectedTabIndex = pager.currentPage.coerceIn(0, subTabs.size - 1), edgePadding = 8.dp) {
+            subTabs.forEachIndexed { i, (_, label) -> Tab(selected = pager.currentPage == i, onClick = { onSub(i) }, text = { Text(label) }) }
         }
-        DatasetView(token, key, uid, subTabs[safe].first, onThread)
+        HorizontalPager(state = pager, modifier = Modifier.weight(1f).fillMaxWidth()) { page ->
+            DatasetView(token, key, uid, subTabs[page].first, onThread)
+        }
     }
 }
 
@@ -625,22 +706,26 @@ private fun JSONArray.objs(): List<JSONObject> = (0 until length()).mapNotNull {
 
 @Composable
 private fun SmsView(data: JSONArray, contacts: Map<String, String>, onThread: (String, String, List<JSONObject>) -> Unit) {
+    var q by remember { mutableStateOf("") }
     val convs = remember(data, contacts) {
         data.objs().groupBy { it.optString("address", "Unknown") }
             .map { (a, ms) -> Triple(contacts[normNum(a)] ?: a, a, ms.sortedByDescending { it.optLong("date") }) }
             .sortedByDescending { it.third.firstOrNull()?.optLong("date") ?: 0 }
     }
-    LazyColumn(Modifier.fillMaxSize()) {
-        items(convs) { (name, addr, msgs) ->
-            val last = msgs.firstOrNull()
-            RowItem(name, (if (last?.optInt("type") != 1) "You: " else "") + (last?.optString("body") ?: ""),
-                fmtTime(last?.optLong("date") ?: 0)) { onThread(name, addr, msgs) }
-            HorizontalDivider()
+    val rows = convs.filter { q.isBlank() || it.first.contains(q, true) || it.second.contains(q, true) || (it.third.firstOrNull()?.optString("body") ?: "").contains(q, true) }
+    Column(Modifier.fillMaxSize()) {
+        SearchBox(q, "Search messages") { q = it }
+        LazyColumn(Modifier.fillMaxSize()) {
+            items(rows) { (name, addr, msgs) ->
+                val last = msgs.firstOrNull()
+                RowItem(name, (if (last?.optInt("type") != 1) "You: " else "") + (last?.optString("body") ?: ""),
+                    fmtTime(last?.optLong("date") ?: 0)) { onThread(name, addr, msgs) }
+                HorizontalDivider()
+            }
         }
     }
 }
 
-// full-screen chat thread (covers tabs + nav, like a real messaging screen)
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ThreadScreen(title: String, sub: String, msgs: List<JSONObject>, onClose: () -> Unit) {
@@ -648,22 +733,36 @@ private fun ThreadScreen(title: String, sub: String, msgs: List<JSONObject>, onC
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(Modifier.fillMaxSize()) {
             TopAppBar(
-                title = { Column { Text(title, fontWeight = FontWeight.Bold, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (sub.isNotEmpty() && sub != title) Text(sub, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1) } },
+                title = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(38.dp).clip(CircleShape).background(avatarColor(title)), contentAlignment = Alignment.Center) {
+                            Text(initials(title), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Column {
+                            Text(title, fontWeight = FontWeight.Bold, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (sub.isNotEmpty() && sub != title) Text(sub, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                        }
+                    }
+                },
                 navigationIcon = { IconButton(onClick = onClose) { Icon(Icons.Default.ArrowBack, null) } }
             )
-            LazyColumn(Modifier.fillMaxSize().padding(horizontal = 10.dp), reverseLayout = true) {
+            LazyColumn(Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 6.dp), reverseLayout = true,
+                verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 items(msgs) { m ->
                     val mine = m.optInt("type") != 1
-                    Row(Modifier.fillMaxWidth().padding(vertical = 3.dp),
-                        horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start) {
-                        Surface(color = if (mine) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-                            shape = RoundedCornerShape(16.dp), modifier = Modifier.widthIn(max = 300.dp)) {
-                            Column(Modifier.padding(12.dp)) {
-                                Text(m.optString("body"), color = if (mine) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface)
-                                Text(fmtTime(m.optLong("date")), fontSize = 10.sp,
-                                    color = (if (mine) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface).copy(alpha = 0.6f),
-                                    modifier = Modifier.align(Alignment.End))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start) {
+                        Surface(
+                            color = if (mine) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                            shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp,
+                                bottomStart = if (mine) 16.dp else 4.dp, bottomEnd = if (mine) 4.dp else 16.dp),
+                            shadowElevation = 1.dp, modifier = Modifier.widthIn(max = 300.dp)
+                        ) {
+                            Column(Modifier.padding(horizontal = 12.dp, vertical = 7.dp)) {
+                                Text(m.optString("body"), fontSize = 15.sp,
+                                    color = if (mine) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface)
+                                Text(fmtTime(m.optLong("date")), fontSize = 9.sp, modifier = Modifier.align(Alignment.End).padding(top = 2.dp),
+                                    color = (if (mine) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface).copy(alpha = 0.6f))
                             }
                         }
                     }
@@ -678,14 +777,19 @@ private fun CallLogView(data: JSONArray, contacts: Map<String, String>) {
     val types = mapOf(1 to ("Incoming" to Color(0xFF22C55E)), 2 to ("Outgoing" to Color(0xFF38BDF8)),
         3 to ("Missed" to Color(0xFFEF4444)), 4 to ("Voicemail" to Color(0xFFF59E0B)),
         5 to ("Rejected" to Color(0xFFEF4444)), 6 to ("Blocked" to Color(0xFFEF4444)))
-    val rows = remember(data) { data.objs().sortedByDescending { it.optLong("date") } }
-    LazyColumn(Modifier.fillMaxSize()) {
-        items(rows) { c ->
-            val num = c.optString("number"); val nm = c.optString("name").ifEmpty { contacts[normNum(num)] ?: num }
-            val t = types[c.optInt("type")] ?: ("Call" to MaterialTheme.colorScheme.onSurfaceVariant)
-            val dur = c.optLong("duration")
-            RowItem(nm.ifEmpty { "Unknown" }, t.first + (if (dur > 0) " · " + fmtDur(dur) else ""), fmtTime(c.optLong("date")), color = t.second) {}
-            HorizontalDivider()
+    var q by remember { mutableStateOf("") }
+    val all = remember(data) { data.objs().sortedByDescending { it.optLong("date") } }
+    val rows = all.filter { q.isBlank() || it.optString("name").contains(q, true) || it.optString("number").contains(q, true) || (contacts[normNum(it.optString("number"))] ?: "").contains(q, true) }
+    Column(Modifier.fillMaxSize()) {
+        SearchBox(q, "Search calls") { q = it }
+        LazyColumn(Modifier.fillMaxSize()) {
+            items(rows) { c ->
+                val num = c.optString("number"); val nm = c.optString("name").ifEmpty { contacts[normNum(num)] ?: num }
+                val t = types[c.optInt("type")] ?: ("Call" to MaterialTheme.colorScheme.onSurfaceVariant)
+                val dur = c.optLong("duration")
+                RowItem(nm.ifEmpty { "Unknown" }, t.first + (if (dur > 0) " · " + fmtDur(dur) else ""), fmtTime(c.optLong("date")), color = t.second) {}
+                HorizontalDivider()
+            }
         }
     }
 }
@@ -848,11 +952,24 @@ private fun RowItem(title: String, subtitle: String, time: String, color: Color?
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+// Compact, rounded, modern search field (fixed ~46dp height, leading icon, clear button).
 @Composable
 private fun SearchBox(value: String, hint: String, onChange: (String) -> Unit) {
-    OutlinedTextField(value = value, onValueChange = onChange, placeholder = { Text(hint) },
-        singleLine = true, modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp))
+    Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceVariant,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
+        Row(Modifier.height(46.dp).padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Default.Search, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.width(10.dp))
+            Box(Modifier.weight(1f)) {
+                if (value.isEmpty()) Text(hint, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
+                BasicTextField(value = value, onValueChange = onChange, singleLine = true,
+                    textStyle = LocalTextStyle.current.copy(color = MaterialTheme.colorScheme.onSurface, fontSize = 14.sp),
+                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary), modifier = Modifier.fillMaxWidth())
+            }
+            if (value.isNotEmpty()) Icon(Icons.Default.Close, null,
+                Modifier.size(18.dp).clickable { onChange("") }, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
 }
 
 private fun shortEmail(e: String): String = if (e.isEmpty()) "Account" else e.substringBefore("@")
