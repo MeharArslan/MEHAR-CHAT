@@ -129,7 +129,11 @@ private suspend fun videoThumb(ctx: android.content.Context, token: String, key:
                 val bytes = VaultApi.open(token, key, f.id)
                 tmp = File.createTempFile("vthumb", ".mp4", ctx.cacheDir).apply { writeBytes(bytes) }
                 val r = MediaMetadataRetriever(); r.setDataSource(tmp.absolutePath)
-                val frame = r.getFrameAtTime(0)
+                // grab a frame ~1s in (not 0) so videos that start black still get a real preview
+                val dur = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                val at = if (dur > 2000) 1_000_000L else 0L
+                val frame = r.getFrameAtTime(at, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    ?: r.getFrameAtTime(-1) ?: r.getFrameAtTime(0)
                 r.release()
                 frame?.let { b ->
                     val max = 300; val sc = maxOf(b.width, b.height)
@@ -492,7 +496,10 @@ private fun VideoPage(token: String, key: ByteArray, f: VaultApi.VFile) {
             }
         }
         failed -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Couldn't open video", color = Color.White) }
-        p == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Color.White) }
+        p == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            preview?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
+            CircularProgressIndicator(color = Color.White)
+        }
         else -> AndroidView(modifier = Modifier.fillMaxSize(), factory = { c ->
             VideoView(c).apply {
                 setVideoPath(p)
@@ -519,50 +526,52 @@ private fun AudioList(token: String, key: ByteArray, uid: String?) {
         try { files = VaultApi.list(token, "audio", 0, uid).first } catch (_: Exception) {}
         loading = false
     }
-    fun applySpeed() { runCatching { if (player.isPlaying) player.playbackParams = PlaybackParams().setSpeed(speed) } }
     if (loading) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }; return }
     if (files.isEmpty()) { CenterMsg("No audio yet."); return }
-    Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
-            Text("Speed", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Spacer(Modifier.width(8.dp))
-            AssistChip(onClick = { speed = when (speed) { 1f -> 1.5f; 1.5f -> 2f; else -> 1f }; applySpeed() },
-                label = { Text(if (speed % 1f == 0f) "${speed.toInt()}x" else "${speed}x", fontWeight = FontWeight.Bold) },
-                leadingIcon = { Icon(Icons.Default.Speed, null, Modifier.size(16.dp)) })
-        }
-        LazyColumn(Modifier.fillMaxSize()) {
-            items(files) { f ->
-                val isPlaying = playingId == f.id
-                val wasPlayed = played.contains(f.id)
-                Row(Modifier.fillMaxWidth()
-                    .background(if (isPlaying) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else Color.Transparent)
-                    .clickable {
-                        scope.launch {
-                            if (isPlaying) { runCatching { player.stop() }; playingId = -1L; return@launch }
-                            val file = decryptToFile(ctx, token, key, f) ?: return@launch
-                            runCatching {
-                                player.reset(); player.setDataSource(file.absolutePath)
-                                player.setOnCompletionListener { playingId = -1L }
-                                player.prepare(); player.start()
-                                player.playbackParams = PlaybackParams().setSpeed(speed)
-                                playingId = f.id; if (!played.contains(f.id)) played.add(f.id)
-                            }
+    LazyColumn(Modifier.fillMaxSize()) {
+        items(files) { f ->
+            val isPlaying = playingId == f.id
+            val wasPlayed = played.contains(f.id)
+            Row(Modifier.fillMaxWidth()
+                .background(if (isPlaying) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else Color.Transparent)
+                .clickable {
+                    scope.launch {
+                        if (isPlaying) { runCatching { player.stop() }; playingId = -1L; return@launch }
+                        val file = decryptToFile(ctx, token, key, f) ?: return@launch
+                        runCatching {
+                            player.reset(); player.setDataSource(file.absolutePath)
+                            player.setOnCompletionListener { playingId = -1L }
+                            player.prepare(); player.start()
+                            player.playbackParams = PlaybackParams().setSpeed(speed)
+                            playingId = f.id; if (!played.contains(f.id)) played.add(f.id)
                         }
-                    }.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("🎵", fontSize = 22.sp); Spacer(Modifier.width(14.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(f.name.ifEmpty { "audio-${f.id}" }, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            color = if (wasPlayed) Color(0xFF22C55E) else MaterialTheme.colorScheme.onSurface)
-                        Text(fmtBytes(f.size) + " · " + fmtDate(f.date), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    IconButton(onClick = { scope.launch { val ok = saveToPhone(ctx, token, key, f); android.widget.Toast.makeText(ctx, if (ok) "Saved" else "Couldn't save", android.widget.Toast.LENGTH_SHORT).show() } }) {
-                        Icon(Icons.Default.Download, "Download", tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    Icon(if (isPlaying) Icons.Default.Stop else Icons.Default.PlayArrow, null,
-                        tint = if (wasPlayed) Color(0xFF22C55E) else MaterialTheme.colorScheme.primary)
+                }.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("🎵", fontSize = 22.sp); Spacer(Modifier.width(14.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(f.name.ifEmpty { "audio-${f.id}" }, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        color = if (wasPlayed) Color(0xFF22C55E) else MaterialTheme.colorScheme.onSurface)
+                    Text(fmtBytes(f.size) + " · " + fmtDate(f.date), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                HorizontalDivider()
+                // WhatsApp-style: the speed toggle appears only on the voice that is playing
+                if (isPlaying) {
+                    Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
+                        modifier = Modifier.clickable {
+                            speed = when (speed) { 1f -> 1.5f; 1.5f -> 2f; else -> 1f }
+                            runCatching { player.playbackParams = PlaybackParams().setSpeed(speed) }
+                        }) {
+                        Text(if (speed % 1f == 0f) "${speed.toInt()}x" else "${speed}x", fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp))
+                    }
+                    Spacer(Modifier.width(6.dp))
+                }
+                IconButton(onClick = { scope.launch { val ok = saveToPhone(ctx, token, key, f); android.widget.Toast.makeText(ctx, if (ok) "Saved" else "Couldn't save", android.widget.Toast.LENGTH_SHORT).show() } }) {
+                    Icon(Icons.Default.Download, "Download", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Icon(if (isPlaying) Icons.Default.Stop else Icons.Default.PlayArrow, null,
+                    tint = if (wasPlayed) Color(0xFF22C55E) else MaterialTheme.colorScheme.primary)
             }
+            HorizontalDivider()
         }
     }
 }
@@ -726,7 +735,7 @@ private fun SmsView(data: JSONArray, contacts: Map<String, String>, onThread: (S
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun ThreadScreen(title: String, sub: String, msgs: List<JSONObject>, onClose: () -> Unit) {
     BackHandler { onClose() }
@@ -758,11 +767,16 @@ private fun ThreadScreen(title: String, sub: String, msgs: List<JSONObject>, onC
                                 bottomStart = if (mine) 16.dp else 4.dp, bottomEnd = if (mine) 4.dp else 16.dp),
                             shadowElevation = 1.dp, modifier = Modifier.widthIn(max = 300.dp)
                         ) {
-                            Column(Modifier.padding(horizontal = 12.dp, vertical = 7.dp)) {
-                                Text(m.optString("body"), fontSize = 15.sp,
-                                    color = if (mine) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface)
-                                Text(fmtTime(m.optLong("date")), fontSize = 9.sp, modifier = Modifier.align(Alignment.End).padding(top = 2.dp),
-                                    color = (if (mine) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface).copy(alpha = 0.6f))
+                            // body + time flow together: for short messages the time sits on the same
+                            // line (compact), only wrapping under long text — keeps bubbles small.
+                            val onBg = if (mine) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
+                            androidx.compose.foundation.layout.FlowRow(
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(m.optString("body"), fontSize = 15.sp, color = onBg)
+                                Text(fmtTime(m.optLong("date")), fontSize = 9.sp, color = onBg.copy(alpha = 0.55f),
+                                    modifier = Modifier.align(Alignment.Bottom).padding(bottom = 1.dp))
                             }
                         }
                     }
