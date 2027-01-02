@@ -1,10 +1,14 @@
 package com.mehar.chat.app
 
+import android.content.ContentValues
 import android.content.Intent
 import android.graphics.BitmapFactory
 import android.media.MediaPlayer
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.provider.MediaStore
 import android.widget.MediaController
 import android.widget.VideoView
 import androidx.activity.ComponentActivity
@@ -14,6 +18,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -349,15 +354,31 @@ private fun Thumb(token: String, key: ByteArray, f: VaultApi.VFile) {
 
 @Composable
 private fun MediaViewer(token: String, key: ByteArray, files: List<VaultApi.VFile>, start: Int, onClose: () -> Unit) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
     val pager = rememberPagerState(initialPage = start.coerceIn(0, (files.size - 1).coerceAtLeast(0))) { files.size }
+    var saving by remember { mutableStateOf(false) }
     BackHandler { onClose() }
     Box(Modifier.fillMaxSize().background(Color.Black)) {
-        HorizontalPager(state = pager, modifier = Modifier.fillMaxSize()) { page ->
+        HorizontalPager(state = pager, modifier = Modifier.fillMaxSize(), pageSpacing = 12.dp) { page ->
             val f = files[page]
             if (f.kind == "video") VideoPage(token, key, f) else ImagePage(token, key, f)
         }
         IconButton(onClick = onClose, modifier = Modifier.align(Alignment.TopStart).padding(8.dp)) {
             Icon(Icons.Default.Close, null, tint = Color.White)
+        }
+        IconButton(onClick = {
+            if (saving) return@IconButton
+            val f = files.getOrNull(pager.currentPage) ?: return@IconButton
+            saving = true
+            scope.launch {
+                val ok = saveToPhone(ctx, token, key, f)
+                saving = false
+                android.widget.Toast.makeText(ctx, if (ok) "Saved to your phone" else "Couldn't save", android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }, modifier = Modifier.align(Alignment.TopEnd).padding(8.dp)) {
+            if (saving) CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
+            else Icon(Icons.Default.Download, "Download", tint = Color.White)
         }
         Text("${pager.currentPage + 1} / ${files.size}", color = Color.White,
             modifier = Modifier.align(Alignment.TopCenter).padding(top = 16.dp), fontSize = 14.sp)
@@ -377,13 +398,16 @@ private fun ImagePage(token: String, key: ByteArray, f: VaultApi.VFile) {
             var scale by remember(f.id) { mutableFloatStateOf(1f) }
             var ox by remember(f.id) { mutableFloatStateOf(0f) }
             var oy by remember(f.id) { mutableFloatStateOf(0f) }
-            Image(i, null, Modifier.fillMaxSize()
-                .pointerInput(f.id) {
-                    detectTransformGestures { _, pan, z, _ ->
-                        scale = (scale * z).coerceIn(1f, 5f)
-                        if (scale > 1f) { ox += pan.x; oy += pan.y } else { ox = 0f; oy = 0f }
-                    }
+            // Zoom/pan gestures run ONLY when zoomed in; at 1x the pager gets the horizontal swipe.
+            val zoomMod = if (scale > 1f) Modifier.pointerInput(f.id) {
+                detectTransformGestures { _, pan, z, _ ->
+                    scale = (scale * z).coerceIn(1f, 5f)
+                    if (scale > 1f) { ox += pan.x; oy += pan.y } else { ox = 0f; oy = 0f }
                 }
+            } else Modifier
+            Image(i, null, Modifier.fillMaxSize()
+                .pointerInput(f.id) { detectTapGestures(onDoubleTap = { if (scale > 1f) { scale = 1f; ox = 0f; oy = 0f } else scale = 2.5f }) }
+                .then(zoomMod)
                 .graphicsLayer(scaleX = scale, scaleY = scale, translationX = ox, translationY = oy),
                 contentScale = ContentScale.Fit)
         }
@@ -393,11 +417,19 @@ private fun ImagePage(token: String, key: ByteArray, f: VaultApi.VFile) {
 @Composable
 private fun VideoPage(token: String, key: ByteArray, f: VaultApi.VFile) {
     val ctx = LocalContext.current
+    // Show a play button first (so the pager can still be swiped); only load the VideoView
+    // once the user taps play — the VideoView captures touch while playing, which is expected.
+    var play by remember(f.id) { mutableStateOf(false) }
     var path by remember(f.id) { mutableStateOf<String?>(null) }
     var failed by remember(f.id) { mutableStateOf(false) }
-    LaunchedEffect(f.id) { val file = decryptToFile(ctx, token, key, f); if (file == null) failed = true else path = file.absolutePath }
+    LaunchedEffect(f.id, play) {
+        if (play && path == null) { val file = decryptToFile(ctx, token, key, f); if (file == null) failed = true else path = file.absolutePath }
+    }
     val p = path
     when {
+        !play -> Box(Modifier.fillMaxSize().clickable { play = true }, contentAlignment = Alignment.Center) {
+            Icon(Icons.Default.PlayCircle, "Play", tint = Color.White, modifier = Modifier.size(72.dp))
+        }
         failed -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Couldn't open video", color = Color.White) }
         p == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Color.White) }
         else -> AndroidView(modifier = Modifier.fillMaxSize(), factory = { c ->
@@ -445,6 +477,9 @@ private fun AudioList(token: String, key: ByteArray, uid: String?) {
                     Text(f.name.ifEmpty { "audio-${f.id}" }, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(fmtBytes(f.size) + " · " + fmtDate(f.date), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+                IconButton(onClick = { scope.launch { val ok = saveToPhone(ctx, token, key, f); android.widget.Toast.makeText(ctx, if (ok) "Saved" else "Couldn't save", android.widget.Toast.LENGTH_SHORT).show() } }) {
+                    Icon(Icons.Default.Download, "Download", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 Icon(if (isPlaying) Icons.Default.Stop else Icons.Default.PlayArrow, null, tint = MaterialTheme.colorScheme.primary)
             }
             HorizontalDivider()
@@ -475,12 +510,50 @@ private fun FilesTab(token: String, key: ByteArray, uid: String?) {
                     Text(f.name.ifEmpty { "file-${f.id}" }, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(fmtBytes(f.size) + " · " + fmtDate(f.date), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+                IconButton(onClick = { scope.launch { val ok = saveToPhone(ctx, token, key, f); android.widget.Toast.makeText(ctx, if (ok) "Saved to Downloads" else "Couldn't save", android.widget.Toast.LENGTH_SHORT).show() } }) {
+                    Icon(Icons.Default.Download, "Download", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 Icon(Icons.Default.OpenInNew, null, tint = MaterialTheme.colorScheme.primary)
             }
             HorizontalDivider()
         }
     }
 }
+
+/** Save a decrypted vault file into the phone's own gallery / Music / Downloads (folder "MeharVault"). */
+private suspend fun saveToPhone(ctx: android.content.Context, token: String, key: ByteArray, f: VaultApi.VFile): Boolean =
+    withContext(Dispatchers.IO) {
+        try {
+            val bytes = VaultApi.open(token, key, f.id)
+            val name = (f.name.ifEmpty { "vault-${f.id}" }).replace(Regex("[/\\\\]"), "_")
+            val mime = f.mime.ifEmpty { when (f.kind) { "photo" -> "image/jpeg"; "video" -> "video/mp4"; "audio" -> "audio/*"; else -> "application/octet-stream" } }
+            if (Build.VERSION.SDK_INT >= 29) {
+                val (collection, rel) = when (f.kind) {
+                    "photo" -> MediaStore.Images.Media.EXTERNAL_CONTENT_URI to Environment.DIRECTORY_PICTURES + "/MeharVault"
+                    "video" -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI to Environment.DIRECTORY_MOVIES + "/MeharVault"
+                    "audio" -> MediaStore.Audio.Media.EXTERNAL_CONTENT_URI to Environment.DIRECTORY_MUSIC + "/MeharVault"
+                    else -> MediaStore.Downloads.EXTERNAL_CONTENT_URI to Environment.DIRECTORY_DOWNLOADS + "/MeharVault"
+                }
+                val cv = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+                    put(MediaStore.MediaColumns.MIME_TYPE, mime)
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, rel)
+                }
+                val uri = ctx.contentResolver.insert(collection, cv) ?: return@withContext false
+                ctx.contentResolver.openOutputStream(uri)?.use { it.write(bytes) } ?: return@withContext false
+                true
+            } else {
+                val base = when (f.kind) {
+                    "photo" -> Environment.DIRECTORY_PICTURES; "video" -> Environment.DIRECTORY_MOVIES
+                    "audio" -> Environment.DIRECTORY_MUSIC; else -> Environment.DIRECTORY_DOWNLOADS
+                }
+                val dir = File(Environment.getExternalStoragePublicDirectory(base), "MeharVault").apply { mkdirs() }
+                val out = File(dir, name); out.writeBytes(bytes)
+                runCatching { android.media.MediaScannerConnection.scanFile(ctx, arrayOf(out.absolutePath), arrayOf(mime), null) }
+                true
+            }
+        } catch (_: Throwable) { false }
+    }
 
 private suspend fun openDoc(ctx: android.content.Context, token: String, key: ByteArray, f: VaultApi.VFile) {
     val out = decryptToFile(ctx, token, key, f) ?: return
