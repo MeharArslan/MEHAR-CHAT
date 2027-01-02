@@ -138,7 +138,7 @@ fun ChatScreen(rt: ChatRuntime, chatId: String, me: String, back: () -> Unit) {
                 val m = marked.singleOrNull(); val list = marked.sortedBy { it.sortKey }; var more by remember { mutableStateOf(false) }
                 fun end() { marked = emptyList() }
                 val copy = marked.any { it.text.isNotEmpty() }; val info = m != null && m.mine && !m.deleted && m.seq != null
-                val edit = info && m!!.files.isEmpty() && m.place == null && System.currentTimeMillis() - m.at < 15 * 60_000; val again = m != null && m.mine && m.state == MessageState.FAILED
+                val edit = info && m!!.files.isEmpty() && m.place == null; val again = m != null && m.mine && m.state == MessageState.FAILED
                 if (m != null && !m.deleted && m.seq != null) IconButton({ end(); editing = null; reply = m }) { Icon(MIcons.Reply, "Reply") }
                 // WhatsApp-style: Edit is a direct pencil in the selection bar (not hidden in the 3-dot).
                 if (edit) IconButton({ end(); reply = null; editing = m; text = TextFieldValue(m!!.text, TextRange(m.text.length)) }) { Icon(MIcons.Edit, "Edit") }
