@@ -275,3 +275,38 @@ describe('one-to-one only', () => {
     expect(new Set(both).size).toBe(1);
   });
 });
+
+describe('call signaling', () => {
+  it('invite rings the peer and hands both sides ICE servers; SDP/ICE relay, accept and end reach the other side', async () => {
+    await a.connect(); await b.connect();
+    const callId = randomUUID();
+    // a invites b
+    const invite = await a.emit('call_invite', { conversationId: c, callId, media: 'audio' });
+    expect(invite.ok).toBe(true);
+    expect(Array.isArray(invite.ice)).toBe(true);
+    expect(invite.ice[0].urls.length).toBeGreaterThan(0); // STUN at least
+    const incoming = (await until(() => b.got('call_incoming')[0]))!.d;
+    expect(incoming).toMatchObject({ callId, conversationId: c, fromUserId: a.userId, media: 'audio' });
+    // a relays an SDP offer, b relays an ICE candidate back
+    await a.emit('call_signal', { conversationId: c, callId, data: { type: 'offer', sdp: 'v=0...' } });
+    const offer = (await until(() => b.got('call_signal')[0]))!.d;
+    expect(offer).toMatchObject({ callId, fromUserId: a.userId });
+    expect(offer.data.type).toBe('offer');
+    await b.emit('call_signal', { conversationId: c, callId, data: { type: 'candidate', mid: '0', line: 0, sdp: 'candidate:...' } });
+    expect((await until(() => a.got('call_signal')[0]))!.d.data.type).toBe('candidate');
+    // b accepts -> a is told, b also receives ICE
+    const accept = await b.emit('call_accept', { conversationId: c, callId });
+    expect(Array.isArray(accept.ice)).toBe(true);
+    expect((await until(() => a.got('call_accepted')[0]))!.d).toMatchObject({ callId, fromUserId: b.userId });
+    // a ends -> b is told
+    await a.emit('call_end', { conversationId: c, callId });
+    expect((await until(() => b.got('call_ended')[0]))!.d).toMatchObject({ callId, fromUserId: a.userId, event: 'call_end' });
+  });
+
+  it('refuses to ring across a block and on an unknown conversation', async () => {
+    await a.connect(); await b.connect();
+    await b.call('PUT', `/v1/blocks/${a.userId}`);
+    expect((await a.emit('call_invite', { conversationId: c, callId: randomUUID(), media: 'audio' })).error).toBe('blocked');
+    expect((await a.emit('call_invite', { conversationId: randomUUID(), callId: randomUUID(), media: 'video' })).error).toBe('conversation_not_found');
+  });
+});

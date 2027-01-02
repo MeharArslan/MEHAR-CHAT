@@ -5,7 +5,7 @@ import { z } from 'zod';
 import type { Auth, Principal } from './auth.js';
 import type { Config } from './config.js';
 import type { Db } from './db.js';
-import { idsSchema, readSchema, sendSchema, type Messages } from './messages.js';
+import { idsSchema, NOT_BLOCKED, readSchema, sendSchema, type Messages } from './messages.js';
 import type { Push } from './push.js';
 import { ApiError, log, type RateLimiter } from './util.js';
 
@@ -69,6 +69,15 @@ export class Realtime {
     const [on, seen] = await Promise.all([sees('online_visible'), sees('last_seen_visible')]);
     const u = seen ? await this.db.one('SELECT last_seen_at FROM users WHERE id = $1', [target]) : undefined;
     return { userId: target, online: on ? this.isOnline(target) : null, lastSeenAt: u?.last_seen_at ?? null };
+  }
+
+  /** ICE servers handed to each caller/callee so WebRTC can traverse NAT. STUN always; TURN relay only if configured. */
+  private iceServers() {
+    const split = (s?: string) => (s ?? '').split(',').map((x) => x.trim()).filter(Boolean);
+    const servers: Array<{ urls: string[]; username?: string; credential?: string }> = [{ urls: split(this.cfg.STUN_URLS) }];
+    const turn = split(this.cfg.TURN_URLS);
+    if (turn.length) servers.push({ urls: turn, username: this.cfg.TURN_USERNAME, credential: this.cfg.TURN_PASSWORD });
+    return servers;
   }
 
   private async broadcastPresence(userId: string, online: boolean) {
@@ -144,6 +153,39 @@ export class Realtime {
         // Shown only to someone who may also see "online"; that rule includes blocking.
         if ((await this.db.one('SELECT typing_visible AS ok FROM user_settings WHERE user_id = $1', [p.userId]))?.ok && (await this.audience(p.userId, 'online_visible')).some((r) => r.id === c.peerId))
           this.io.to(`user:${c.peerId}`).emit(event, { conversationId: c.id, userId: p.userId, what: d.what });
+      });
+
+    // ---- Calling (WebRTC signaling relay) ----
+    // A call lives between the two users of a conversation, identified by a callId the caller mints.
+    // The server only validates membership/blocks and relays; the media itself is peer-to-peer (WebRTC).
+    const callConv = (conversationId: string) => this.messages.conversation(this.db, conversationId, p.userId);
+
+    on('call_invite', z.object({ conversationId: z.uuid(), callId: z.uuid(), media: z.enum(['audio', 'video']) }), 30, async (d) => {
+      const c = await callConv(d.conversationId);
+      const ok = await this.db.one(`SELECT 1 WHERE ${NOT_BLOCKED('$1', '$2')}`, [p.userId, c.peerId]);
+      if (!ok) throw new ApiError(403, 'blocked');
+      this.io.to(`user:${c.peerId}`).emit('call_incoming', { callId: d.callId, conversationId: c.id, fromUserId: p.userId, media: d.media });
+      // Wake closed apps so the phone can ring even when the peer is offline.
+      for (const dev of await this.db.rows('SELECT id FROM devices WHERE revoked_at IS NULL AND user_id = $1', [c.peerId]))
+        if (!this.io.sockets.adapter.rooms.has(`device:${dev.id}`)) void this.push.wake(dev.id as string);
+      return { ice: this.iceServers() };
+    });
+
+    on('call_signal', z.object({ conversationId: z.uuid(), callId: z.uuid(), data: z.record(z.string(), z.unknown()) }), 1200, async (d) => {
+      const c = await callConv(d.conversationId);
+      this.io.to(`user:${c.peerId}`).emit('call_signal', { callId: d.callId, conversationId: c.id, fromUserId: p.userId, data: d.data });
+    });
+
+    on('call_accept', z.object({ conversationId: z.uuid(), callId: z.uuid() }), 60, async (d) => {
+      const c = await callConv(d.conversationId);
+      this.io.to(`user:${c.peerId}`).emit('call_accepted', { callId: d.callId, conversationId: c.id, fromUserId: p.userId });
+      return { ice: this.iceServers() };
+    });
+
+    for (const ev of ['call_decline', 'call_end', 'call_cancel', 'call_busy'] as const)
+      on(ev, z.object({ conversationId: z.uuid(), callId: z.uuid(), reason: z.string().max(40).optional() }), 120, async (d) => {
+        const c = await callConv(d.conversationId);
+        this.io.to(`user:${c.peerId}`).emit('call_ended', { callId: d.callId, conversationId: c.id, fromUserId: p.userId, event: ev, reason: d.reason ?? null });
       });
 
     s.on('disconnect', () => {

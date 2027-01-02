@@ -23,6 +23,12 @@ const schema = z.object({
   FCM_SERVICE_ACCOUNT: z.string().optional(), // path to the JSON file, kept outside the repo
   RATE_SCALE: z.coerce.number().default(1),
   FIREBASE_PROJECT_ID: z.string().default('mehar-enterprise'), // Mehar Enterprise Firebase project — one login for chat, monitoring, backup, vault
+  // Calling (WebRTC). STUN is enough on most networks; TURN is the relay needed when both sides are behind strict/symmetric NAT.
+  STUN_URLS: z.string().default('stun:stun.l.google.com:19302,stun:stun1.l.google.com:19302'),
+  TURN_URLS: z.string().optional(), // comma-separated, e.g. turn:turn.example.com:3478,turns:turn.example.com:5349
+  TURN_USERNAME: z.string().optional(),
+  TURN_PASSWORD: z.string().optional(),
+  CALL_RING_SECONDS: z.coerce.number().default(45), // unanswered call auto-ends after this
 });
 export type Config = z.infer<typeof schema>;
 export const loadConfig = (env: Record<string, unknown> = process.env): Config => schema.parse(env);
